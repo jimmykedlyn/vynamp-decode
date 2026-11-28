@@ -126,9 +126,6 @@ fn read_page(source: &mut dyn Source, options: &Options) -> Result<Option<OggPag
         return Err(invalid("ogg page header", offset));
     }
     let count = usize::from(header[26]);
-    if count == 0 {
-        return Err(invalid("ogg page header", offset));
-    }
     let mut lacing = Vec::new();
     try_reserve(&mut lacing, count, LimitKind::Metadata)?;
     lacing.resize(count, 0);
@@ -143,6 +140,12 @@ fn read_page(source: &mut dyn Source, options: &Options) -> Result<Option<OggPag
         .checked_add(count)
         .and_then(|length| length.checked_add(body_len))
         .ok_or(Error::Limit(LimitKind::Bytes))?;
+    let source_end = offset
+        .checked_add(u64::try_from(page_len).map_err(|_| Error::Limit(LimitKind::Bytes))?)
+        .ok_or(Error::Limit(LimitKind::Bytes))?;
+    if source_end > options.limits.max_bytes {
+        return Err(Error::Limit(LimitKind::Bytes));
+    }
     if u64::try_from(page_len).map_err(|_| Error::Limit(LimitKind::Bytes))?
         > u64::from(options.limits.max_metadata_bytes)
     {
