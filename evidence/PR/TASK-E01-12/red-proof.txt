@@ -1,0 +1,20 @@
+$ cargo test -p vynamp-decode --test ogg_vorbis --locked -- --nocapture
+   Compiling vynamp-decode v0.0.0 (D:\Projects\vynamp\libs\decode\.worktrees\claude\task-e01-12\crates\vynamp-decode)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.46s
+     Running tests\ogg_vorbis.rs (target\debug\deps\ogg_vorbis-595dae5600ca4f79.exe)
+
+running 1 test
+
+thread 'vorbis_in_ogg_matches_the_ffmpeg_reference' (99464) panicked at crates\vynamp-decode\tests\ogg_vorbis.rs:102:75:
+open Ogg Vorbis: Unsupported("container")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vorbis_in_ogg_matches_the_ffmpeg_reference ... FAILED
+
+failures:
+
+failures:
+    vorbis_in_ogg_matches_the_ffmpeg_reference
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p vynamp-decode --test ogg_vorbis`

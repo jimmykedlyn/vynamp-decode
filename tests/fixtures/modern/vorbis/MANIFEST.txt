@@ -1,0 +1,3 @@
+# arquivo|sha256|rate|channels|frames|comando|gerador
+in.ogg|2c7f039f69c30bb96aa8010c8f654b9642e344be1ac19e05d0128fc164c0f643|48000|2|48000|ffmpeg -v error -y -stream_loop 9 -i ../../../../tools/fixtures/source-sine.wav -fflags +bitexact -flags:a +bitexact -c:a libvorbis -serial_offset 0 in.ogg|ffmpeg version n8.1.3-35-gf1acb0a266-20261111 Copyright (c) 2000-2026 the FFmpeg developers
+ref.wav|d6b903b646fc54f2ef95e258413c41fd986aec1a8fe66027e6437a442f0109c3|48000|2|48000|ffmpeg -v error -y -i in.ogg -fflags +bitexact -flags:a +bitexact -c:a pcm_f32le -f wav ref.wav|ffmpeg version n8.1.3-35-gf1acb0a266-20261111 Copyright (c) 2000-2026 the FFmpeg developers
