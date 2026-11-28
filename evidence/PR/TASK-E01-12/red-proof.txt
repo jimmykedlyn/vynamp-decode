@@ -18,3 +18,10 @@ failures:
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
 
 error: test failed, to rerun pass `-p vynamp-decode --test ogg_vorbis`
+
+$ cargo test -p vynamp-decode --test ogg_vorbis --offline -- --nocapture
+thread 'vorbis_in_ogg_matches_the_ffmpeg_reference' panicked at crates/vynamp-decode/tests/ogg_vorbis.rs:124:75:
+open Ogg Vorbis: Unsupported("vorbis decoder")
+test result: FAILED. 0 passed; 1 failed
+
+This second red proof confirms the facade and Ogg demuxer are reached before the missing Vorbis implementation.
