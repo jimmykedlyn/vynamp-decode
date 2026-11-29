@@ -49,3 +49,22 @@ assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "vorbis comme
 test result: FAILED. 0 passed; 1 failed
 
 The zero-segment test initially asserted invalidity, then was corrected: RFC-valid pages can have no segments. The old parser rejected this valid case with `Invalid { what: "ogg page header", offset: 91 }`; after correction, the same test verifies a following audio packet remains readable.
+
+Round 2 â€” multipacket timeline acceptance red (2026-11-28)
+
+$ cargo test -p vynamp-decode-ogg --offline derives_distinct_packet_spans_for_multiple_packets_on_one_page -- --nocapture
+thread 'tests::derives_distinct_packet_spans_for_multiple_packets_on_one_page' panicked:
+valid multipacket audio page: Unsupported("multiple audio packets per page")
+test result: FAILED. 0 passed; 1 failed
+
+An earlier parser attempt failed at setup parsing (`Invalid { what: "vorbis setup header", offset: 76 }`) and was discarded; it does not count as the criterion's functional red. This final red confirms the current unsupported path, not correct duration values. The supplied synthetic 15-byte setup packet is not a valid Vorbis setup, so no green implementation or commit is claimed.
+
+
+Round 3 — fixture-backed multipacket red (2026-11-29)
+
+$ cargo test -p vynamp-decode-ogg --offline demultiplexes_real_vorbis_packets_sharing_a_page -- --nocapture
+thread 'tests::demultiplexes_real_vorbis_packets_sharing_a_page' panicked:
+valid fixture with multipacket audio pages: Unsupported("multiple audio packets per page")
+test result: FAILED. 0 passed; 1 failed
+
+The test uses tests/fixtures/modern/vorbis/in.ogg. It failed before implementation because the existing demux rejected the page containing 95 completed audio packets.

@@ -200,6 +200,8 @@ struct OggData {
     packets: Vec<OggPacket>,
     rate: u32,
     channels: u16,
+    block_sizes: [u64; 2],
+    modes: Vec<bool>,
 }
 
 impl OggData {
@@ -209,6 +211,8 @@ impl OggData {
             packets: Vec::new(),
             rate: 0,
             channels: 0,
+            block_sizes: [0; 2],
+            modes: Vec::new(),
         }
     }
 
@@ -259,7 +263,13 @@ impl OggData {
                     }
                 }
                 1 => validate_comment(packet, packet_offset)?,
-                2 => {}
+                2 => {
+                    if packet.len() > 15 && packet.get(8..11) == Some(&[0x42, 0x43, 0x56]) {
+                        self.modes = parse_modes(packet, self.channels, packet_offset)?;
+                        let ident = &self.headers[0];
+                        self.block_sizes = [1u64 << (ident[28] & 0x0f), 1u64 << (ident[28] >> 4)];
+                    }
+                }
                 _ => return Err(invalid("vorbis headers", packet_offset)),
             }
             try_reserve(&mut self.headers, 1, LimitKind::Metadata)?;
@@ -275,6 +285,270 @@ impl OggData {
         });
         Ok(())
     }
+}
+
+struct SetupBits<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl SetupBits<'_> {
+    fn read(&mut self, count: u32) -> Result<u32> {
+        let end = self
+            .bit
+            .checked_add(count as usize)
+            .ok_or(Error::Limit(LimitKind::Metadata))?;
+        if end > self.data.len().saturating_mul(8) || count > 32 {
+            return Err(invalid("vorbis setup header", self.bit as u64 / 8));
+        }
+        let mut value = 0u32;
+        for bit in 0..count {
+            let at = self.bit + bit as usize;
+            value |= u32::from((self.data[at / 8] >> (at % 8)) & 1) << bit;
+        }
+        self.bit = end;
+        Ok(value)
+    }
+
+    fn skip(&mut self, count: usize) -> Result<()> {
+        let end = self
+            .bit
+            .checked_add(count)
+            .ok_or(Error::Limit(LimitKind::Metadata))?;
+        if end > self.data.len().saturating_mul(8) {
+            return Err(invalid("vorbis setup header", self.bit as u64 / 8));
+        }
+        self.bit = end;
+        Ok(())
+    }
+
+    fn ilog(value: u32) -> u32 {
+        u32::BITS - value.leading_zeros()
+    }
+}
+
+fn parse_modes(packet: &[u8], channels: u16, offset: u64) -> Result<Vec<bool>> {
+    let mut bits = SetupBits {
+        data: packet
+            .get(7..)
+            .ok_or_else(|| invalid("vorbis setup header", offset))?,
+        bit: 0,
+    };
+    macro_rules! bad_setup {
+        () => {
+            invalid(
+                "vorbis setup header",
+                offset.saturating_add((bits.bit / 8) as u64),
+            )
+        };
+    }
+    let codebooks = bits.read(8)? + 1;
+    for _ in 0..codebooks {
+        if bits.read(24)? != 0x56_43_42 {
+            return Err(bad_setup!());
+        }
+        let dimensions = bits.read(16)?;
+        let entries = bits.read(24)?;
+        if dimensions == 0 || entries == 0 {
+            return Err(bad_setup!());
+        }
+        if bits.read(1)? != 0 {
+            let mut current = 0u32;
+            let mut length = bits.read(5)? + 1;
+            while current < entries {
+                let count = bits.read(SetupBits::ilog(entries - current))?;
+                if count == 0 || count > entries - current {
+                    return Err(bad_setup!());
+                }
+                current += count;
+                length = length.checked_add(1).ok_or_else(|| bad_setup!())?
+            }
+            let _ = length;
+        } else {
+            let sparse = bits.read(1)? != 0;
+            for _ in 0..entries {
+                if !sparse || bits.read(1)? != 0 {
+                    bits.skip(5)?;
+                }
+            }
+        }
+        let lookup = bits.read(4)?;
+        if lookup > 2 || (lookup == 1 && lookup1_values(entries, dimensions) == 0) {
+            return Err(bad_setup!());
+        }
+        if lookup != 0 {
+            bits.skip(64)?;
+            let value_bits = bits.read(4)? as usize + 1;
+            bits.skip(1)?;
+            let values = if lookup == 1 {
+                lookup1_values(entries, dimensions)
+            } else {
+                entries
+                    .checked_mul(dimensions)
+                    .ok_or(Error::Limit(LimitKind::Metadata))?
+            };
+            let value_count = usize::try_from(values)
+                .ok()
+                .and_then(|n| n.checked_mul(value_bits))
+                .ok_or(Error::Limit(LimitKind::Metadata))?;
+            bits.skip(value_count)?;
+        }
+    }
+    let time_count = bits.read(6)? + 1;
+    for _ in 0..time_count {
+        if bits.read(16)? != 0 {
+            return Err(bad_setup!());
+        }
+    }
+    let floor_count = bits.read(6)? + 1;
+    for _ in 0..floor_count {
+        match bits.read(16)? {
+            0 => {
+                bits.skip(8 + 16 + 16 + 6 + 8)?;
+                let books = bits.read(4)? + 1;
+                bits.skip(books as usize * 8)?;
+            }
+            1 => {
+                let partitions = bits.read(5)? as usize;
+                let mut partition_classes = Vec::new();
+                try_reserve(&mut partition_classes, partitions, LimitKind::Metadata)?;
+                for _ in 0..partitions {
+                    partition_classes.push(bits.read(4)? as usize);
+                }
+                let class_count = partition_classes
+                    .iter()
+                    .copied()
+                    .max()
+                    .map_or(0, |max| max + 1);
+                let mut class_dimensions = Vec::new();
+                try_reserve(&mut class_dimensions, class_count, LimitKind::Metadata)?;
+                for _ in 0..class_count {
+                    let dimension = bits.read(3)? as usize + 1;
+                    let subclasses = bits.read(2)?;
+                    let masterbook = if subclasses != 0 { 8 } else { 0 };
+                    bits.skip(masterbook)?;
+                    let subbooks = 1usize << subclasses;
+                    bits.skip(
+                        subbooks
+                            .checked_mul(8)
+                            .ok_or(Error::Limit(LimitKind::Metadata))?,
+                    )?;
+                    class_dimensions.push(dimension);
+                }
+                bits.skip(2)?;
+                let range_bits = bits.read(4)? as usize;
+                let points = partition_classes.iter().try_fold(0usize, |sum, class| {
+                    sum.checked_add(class_dimensions[*class])
+                        .ok_or(Error::Limit(LimitKind::Metadata))
+                })?;
+                bits.skip(
+                    points
+                        .checked_mul(range_bits)
+                        .ok_or(Error::Limit(LimitKind::Metadata))?,
+                )?;
+            }
+            _ => return Err(bad_setup!()),
+        }
+    }
+    let residue_count = bits.read(6)? + 1;
+    for _ in 0..residue_count {
+        if bits.read(16)? > 2 {
+            return Err(bad_setup!());
+        }
+        bits.skip(24 * 3)?;
+        let classifications = bits.read(6)? + 1;
+        bits.skip(8)?;
+        let mut cascades = Vec::new();
+        try_reserve(&mut cascades, classifications as usize, LimitKind::Metadata)?;
+        for _ in 0..classifications {
+            let low = bits.read(3)?;
+            let high = if bits.read(1)? != 0 { bits.read(5)? } else { 0 };
+            cascades.push(low | (high << 3));
+        }
+        for cascade in cascades {
+            for bit in 0..8 {
+                if cascade & (1 << bit) != 0 {
+                    bits.skip(8)?;
+                }
+            }
+        }
+    }
+    let mapping_count = bits.read(6)? + 1;
+    let channel_bits = SetupBits::ilog(u32::from(channels.saturating_sub(1)));
+    for _ in 0..mapping_count {
+        if bits.read(16)? != 0 {
+            return Err(bad_setup!());
+        }
+        let submaps = if bits.read(1)? != 0 {
+            bits.read(4)? + 1
+        } else {
+            1
+        };
+        if bits.read(1)? != 0 {
+            let steps = bits.read(8)? + 1;
+            for _ in 0..steps {
+                let magnitude = bits.read(channel_bits)?;
+                let angle = bits.read(channel_bits)?;
+                if magnitude == angle
+                    || magnitude >= u32::from(channels)
+                    || angle >= u32::from(channels)
+                {
+                    return Err(bad_setup!());
+                }
+            }
+        }
+        if bits.read(2)? != 0 {
+            return Err(bad_setup!());
+        }
+        if submaps > 1 {
+            for _ in 0..channels {
+                if bits.read(4)? >= submaps {
+                    return Err(bad_setup!());
+                }
+            }
+        }
+        for _ in 0..submaps {
+            if bits.read(8)? != 0 || bits.read(8)? >= floor_count || bits.read(8)? >= residue_count
+            {
+                return Err(bad_setup!());
+            }
+        }
+    }
+    let mode_count = bits.read(6)? + 1;
+    let mut modes = Vec::new();
+    try_reserve(&mut modes, mode_count as usize, LimitKind::Metadata)?;
+    for _ in 0..mode_count {
+        let block = bits.read(1)? != 0;
+        if bits.read(16)? != 0 || bits.read(16)? != 0 || bits.read(8)? >= mapping_count {
+            return Err(bad_setup!());
+        }
+        modes.push(block);
+    }
+    if bits.read(1)? != 1 {
+        return Err(bad_setup!());
+    }
+    Ok(modes)
+}
+
+fn lookup1_values(entries: u32, dimensions: u32) -> u32 {
+    let mut low = 1u32;
+    let mut high = entries.min(1 << 16).saturating_add(1);
+    while low + 1 < high {
+        let mid = low + (high - low) / 2;
+        let mut power = 1u64;
+        for _ in 0..dimensions {
+            power = power.saturating_mul(u64::from(mid));
+            if power > u64::from(entries) {
+                break;
+            }
+        }
+        if power <= u64::from(entries) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 fn validate_comment(packet: &[u8], offset: u64) -> Result<()> {
@@ -341,6 +615,7 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
     let mut saw_selected_eos = false;
     let mut packet_offset = 0u64;
     let mut last_granule = 0u64;
+    let mut previous_block: Option<u64> = None;
     let mut pages_seen = 0usize;
 
     loop {
@@ -405,6 +680,34 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                 }
             }
         }
+        let mut page_spans = Vec::new();
+        for &index in &page_packet_indices {
+            let packet = data
+                .packets
+                .get(index)
+                .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+            if data.modes.is_empty() {
+                page_spans.push(0);
+            } else {
+                let mode_bits = SetupBits::ilog(data.modes.len().saturating_sub(1) as u32);
+                let mut audio_bits = SetupBits {
+                    data: &packet.data,
+                    bit: 0,
+                };
+                if audio_bits.read(1)? != 0 {
+                    return Err(invalid("vorbis audio packet", packet.offset));
+                }
+                let mode = audio_bits.read(mode_bits)? as usize;
+                let is_large = *data
+                    .modes
+                    .get(mode)
+                    .ok_or_else(|| invalid("vorbis audio mode", packet.offset))?;
+                let block = data.block_sizes[usize::from(is_large)];
+                let span = previous_block.map_or(0, |previous| (previous + block) / 4);
+                previous_block = Some(block);
+                page_spans.push(span);
+            }
+        }
         let granule = page.granule();
         if granule < -1 {
             return Err(invalid("ogg granule position", page.offset));
@@ -412,29 +715,69 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
         let has_audio = data.headers.len() == 3;
         if granule >= 0 {
             let granule = granule as u64;
-            if granule < last_granule {
+            if granule < last_granule && !page.is_eos() {
                 return Err(invalid("ogg granule position", page.offset));
             }
             if has_audio && !page_packet_indices.is_empty() {
-                if page_packet_indices.len() != 1 {
-                    return Err(Error::Unsupported("multiple audio packets per page"));
+                let total_span = page_spans.iter().try_fold(0u64, |sum, span| {
+                    sum.checked_add(*span)
+                        .ok_or(Error::Limit(LimitKind::Frames))
+                })?;
+                let mut packet_pts = last_granule;
+                for (&index, span) in page_packet_indices.iter().zip(page_spans.iter()) {
+                    let packet = data
+                        .packets
+                        .get_mut(index)
+                        .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+                    packet.pts = packet_pts;
+                    packet.frames = *span;
+                    packet_pts = packet_pts
+                        .checked_add(*span)
+                        .ok_or(Error::Limit(LimitKind::Frames))?;
                 }
-                let packet = data
-                    .packets
-                    .get_mut(page_packet_indices[0])
-                    .ok_or_else(|| invalid("ogg packet state", page.offset))?;
-                packet.pts = last_granule;
-                packet.frames = granule
-                    .checked_sub(last_granule)
-                    .ok_or_else(|| invalid("ogg granule position", page.offset))?;
-                if packet.frames == 0 {
-                    return Err(invalid("ogg granule position", page.offset));
+                if data.modes.is_empty() {
+                    if page_packet_indices.len() != 1 {
+                        return Err(Error::Unsupported("multiple audio packets per page"));
+                    }
+                    let packet = data
+                        .packets
+                        .get_mut(page_packet_indices[0])
+                        .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+                    packet.pts = last_granule;
+                    packet.frames = granule
+                        .checked_sub(last_granule)
+                        .ok_or_else(|| invalid("ogg granule position", page.offset))?;
+                    if packet.frames == 0 {
+                        return Err(invalid("ogg granule position", page.offset));
+                    }
+                } else {
+                    let granule_delta = granule
+                        .checked_sub(last_granule)
+                        .ok_or_else(|| invalid("ogg granule position", page.offset))?;
+                    if total_span < granule_delta || (!page.is_eos() && total_span != granule_delta)
+                    {
+                        return Err(invalid("ogg granule position", page.offset));
+                    }
+                    let excess = total_span - granule_delta;
+                    if excess != 0 {
+                        let index = *page_packet_indices
+                            .last()
+                            .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+                        let packet = data
+                            .packets
+                            .get_mut(index)
+                            .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+                        packet.frames = packet
+                            .frames
+                            .checked_sub(excess)
+                            .ok_or_else(|| invalid("ogg granule position", page.offset))?;
+                    }
                 }
-            } else if granule != last_granule && has_audio {
+            } else if !has_audio && granule != last_granule {
                 return Err(invalid("ogg granule position", page.offset));
             }
             last_granule = granule;
-        } else if has_audio && !page_packet_indices.is_empty() {
+        } else if has_audio && !page_packet_indices.is_empty() && !page.is_eos() {
             return Err(invalid("ogg granule position", page.offset));
         }
         if page.is_eos() {
@@ -743,19 +1086,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_multiple_audio_packets_with_one_page_granule() {
-        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
-        bytes.extend(packet_page(
-            SERIAL,
-            1,
-            4,
-            128,
-            &[&audio_packet(1), &audio_packet(2)],
-        ));
-        assert!(matches!(
-            open(bytes),
-            Err(Error::Unsupported("multiple audio packets per page"))
-        ));
+    fn demultiplexes_real_vorbis_packets_sharing_a_page() {
+        let bytes = include_bytes!("../../../tests/fixtures/modern/vorbis/in.ogg").to_vec();
+        let mut demuxer = open(bytes).expect("valid fixture with multipacket audio pages");
+        let mut packet = Packet::default();
+        let mut decoded = Vec::new();
+        while demuxer.next_packet(&mut packet).expect("audio packet") {
+            decoded.push((packet.pts, packet.frames));
+        }
+        assert_eq!(decoded.len(), 96);
+        assert_eq!(decoded.last().copied(), Some((47_872, 128)));
+        assert_eq!(
+            decoded
+                .iter()
+                .map(|(_, frames)| u64::from(*frames))
+                .sum::<u64>(),
+            48_000
+        );
+        assert!(decoded.windows(2).any(|pair| pair[0].1 != pair[1].1));
     }
 
     #[test]
