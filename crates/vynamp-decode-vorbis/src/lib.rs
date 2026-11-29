@@ -89,3 +89,48 @@ impl Decoder for VorbisDecoder {
 
     fn reset(&mut self) {}
 }
+
+#[cfg(test)]
+mod red_first_tests {
+    use super::VorbisDecoder;
+    use vynamp_decode_core::{CodecId, GaplessKind, Options, Track};
+
+    fn fixture_track() -> Track {
+        let data = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/modern/vorbis/in.ogg"));
+        let laces = &data[27..27 + usize::from(data[26])];
+        let mut at = 27 + laces.len();
+        let mut pending = Vec::new();
+        let mut headers = Vec::new();
+        for &lace in laces {
+            let end = at + usize::from(lace);
+            pending.extend_from_slice(&data[at..end]);
+            at = end;
+            if lace < 255 {
+                headers.push(std::mem::take(&mut pending));
+            }
+        }
+        let mut private = Vec::new();
+        for header in headers {
+            private.extend_from_slice(&(header.len() as u32).to_le_bytes());
+            private.extend_from_slice(&header);
+        }
+        Track {
+            id: 1,
+            codec: CodecId::Vorbis,
+            sample_rate: 48_000,
+            channels: 2,
+            channel_mask: 0,
+            frames: Some(48_000),
+            delay: 0,
+            padding: 0,
+            gapless: GaplessKind::Exact,
+            codec_private: private,
+        }
+    }
+
+    #[test]
+    fn setup_fixture_is_accepted_and_decoder_is_ready() {
+        let decoder = VorbisDecoder::new(&fixture_track(), &Options::default());
+        assert!(decoder.is_ok(), "fixture setup must produce a usable decoder");
+    }
+}
