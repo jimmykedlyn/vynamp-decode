@@ -1396,6 +1396,29 @@ mod tests {
     }
 
     #[test]
+    fn accepts_eos_empty_page_with_unchanged_granule_after_audio() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
+        bytes.extend(page(SERIAL, 2, 4, 64, &[], &[]));
+        let demuxer = open(bytes).expect("empty EOS page may repeat the last granule");
+        assert_eq!(demuxer.tracks()[0].frames, Some(64));
+    }
+
+    #[test]
+    fn rejects_eos_empty_page_with_divergent_granule_after_audio() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
+        bytes.extend(page(SERIAL, 2, 4, 65, &[], &[]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg granule position",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn rejects_reserved_values_below_negative_one_for_granule_position() {
         let large = large_setup();
         let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment()]);
