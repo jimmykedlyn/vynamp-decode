@@ -773,7 +773,7 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                             .ok_or_else(|| invalid("ogg granule position", page.offset))?;
                     }
                 }
-            } else if !has_audio && granule != last_granule {
+            } else if granule != last_granule {
                 return Err(invalid("ogg granule position", page.offset));
             }
             last_granule = granule;
@@ -1347,6 +1347,52 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn rejects_divergent_granule_on_page_without_completed_packets() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
+        let mut continued = vec![0; 257];
+        continued[1] = 1;
+        bytes.extend(page(SERIAL, 2, 0, 65, &[255], &continued[..255]));
+        bytes.extend(page(SERIAL, 3, 1 | 4, 128, &[2], &continued[255..]));
+        let result = open(bytes);
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Invalid {
+                    what: "ogg granule position",
+                    ..
+                })
+            ),
+            "unexpected result: {:?}",
+            result.as_ref().err()
+        );
+    }
+
+    #[test]
+    fn accepts_previous_granule_on_page_without_completed_packets() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
+        let mut continued = vec![0; 257];
+        continued[1] = 1;
+        bytes.extend(page(SERIAL, 2, 0, 64, &[255], &continued[..255]));
+        bytes.extend(page(SERIAL, 3, 1 | 4, 128, &[2], &continued[255..]));
+        let demuxer = open(bytes).expect("unchanged granule is valid on an unfinished packet");
+        assert_eq!(demuxer.tracks()[0].frames, Some(128));
+    }
+
+    #[test]
+    fn accepts_unknown_granule_on_page_without_completed_packets() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
+        let mut continued = vec![0; 257];
+        continued[1] = 1;
+        bytes.extend(page(SERIAL, 2, 0, -1, &[255], &continued[..255]));
+        bytes.extend(page(SERIAL, 3, 1 | 4, 128, &[2], &continued[255..]));
+        let demuxer = open(bytes).expect("unknown granule is valid on an unfinished packet");
+        assert_eq!(demuxer.tracks()[0].frames, Some(128));
     }
 
     #[test]
