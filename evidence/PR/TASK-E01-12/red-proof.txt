@@ -25,3 +25,27 @@ open Ogg Vorbis: Unsupported("vorbis decoder")
 test result: FAILED. 0 passed; 1 failed
 
 This second red proof confirms the facade and Ogg demuxer are reached before the missing Vorbis implementation.
+
+Round 1/5 — correction red proofs
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_multiple_audio_packets_with_one_page_granule -- --nocapture
+thread 'tests::rejects_multiple_audio_packets_with_one_page_granule' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Unsupported("multiple audio packets per page")))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_reserved_values_below_negative_one_for_granule_position -- --nocapture
+thread 'tests::rejects_reserved_values_below_negative_one_for_granule_position' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "ogg granule position", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_missing_granule_when_page_completes_a_packet_before_continuation -- --nocapture
+thread 'tests::rejects_missing_granule_when_page_completes_a_packet_before_continuation' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "ogg granule position", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_invalid_vorbis_comment_field_syntax -- --nocapture
+thread 'tests::rejects_invalid_vorbis_comment_field_syntax' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "vorbis comment field", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+The zero-segment test initially asserted invalidity, then was corrected: RFC-valid pages can have no segments. The old parser rejected this valid case with `Invalid { what: "ogg page header", offset: 91 }`; after correction, the same test verifies a following audio packet remains readable.

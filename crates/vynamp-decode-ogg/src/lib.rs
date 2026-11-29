@@ -59,6 +59,14 @@ impl OggPage {
     fn is_continued(&self) -> bool {
         self.header[5] & 1 != 0
     }
+
+    fn is_bos(&self) -> bool {
+        self.header[5] & 2 != 0
+    }
+
+    fn is_eos(&self) -> bool {
+        self.header[5] & 4 != 0
+    }
 }
 
 /// Ogg demuxer for one Vorbis logical bitstream.
@@ -224,7 +232,17 @@ impl OggData {
             }
             match self.headers.len() {
                 0 => {
-                    if packet.len() != 30 || u32le(&packet[7..11]) != 0 {
+                    if packet.len() != 30
+                        || u32le(&packet[7..11]) != 0
+                        || [16, 20, 24].iter().any(|at| {
+                            i32::from_le_bytes([
+                                packet[*at],
+                                packet[*at + 1],
+                                packet[*at + 2],
+                                packet[*at + 3],
+                            ]) < -1
+                        })
+                    {
                         return Err(invalid("vorbis identification header", packet_offset));
                     }
                     self.channels = u16::from(packet[11]);
@@ -262,18 +280,37 @@ impl OggData {
 fn validate_comment(packet: &[u8], offset: u64) -> Result<()> {
     let mut at = 7usize;
     let vendor_len = read_u32(packet, &mut at, offset)? as usize;
-    at = at
+    let vendor_end = at
         .checked_add(vendor_len)
         .ok_or(Error::Limit(LimitKind::Metadata))?;
+    let vendor = packet
+        .get(at..vendor_end)
+        .ok_or_else(|| invalid("vorbis comment header", offset))?;
+    std::str::from_utf8(vendor).map_err(|_| invalid("vorbis comment utf-8", offset))?;
+    at = vendor_end;
     let count = read_u32(packet, &mut at, offset)? as usize;
     for _ in 0..count {
         let length = read_u32(packet, &mut at, offset)? as usize;
-        at = at
+        let end = at
             .checked_add(length)
             .ok_or(Error::Limit(LimitKind::Metadata))?;
-        if at > packet.len() {
-            return Err(invalid("vorbis comment header", offset));
+        let comment = packet
+            .get(at..end)
+            .ok_or_else(|| invalid("vorbis comment header", offset))?;
+        let comment =
+            std::str::from_utf8(comment).map_err(|_| invalid("vorbis comment utf-8", offset))?;
+        let (key, value) = comment
+            .split_once('=')
+            .ok_or_else(|| invalid("vorbis comment field", offset))?;
+        if key.is_empty()
+            || key
+                .bytes()
+                .any(|byte| !(0x20..=0x7d).contains(&byte) || byte == b'=')
+        {
+            return Err(invalid("vorbis comment field", offset));
         }
+        let _ = value;
+        at = end;
     }
     if at.checked_add(1) != Some(packet.len()) || packet[at] != 1 {
         return Err(invalid("vorbis comment header", offset));
@@ -324,18 +361,23 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
         if selected_eos {
             return Err(invalid("ogg page after eos", page.offset));
         }
+        if page.is_bos() && (page.is_continued() || page.is_eos()) {
+            return Err(invalid("ogg bos page", page.offset));
+        }
+        if selected_sequence.is_some() && page.is_bos() {
+            return Err(invalid("ogg bos page", page.offset));
+        }
         if let Some(previous) = selected_sequence {
             if page.sequence() != previous.wrapping_add(1) {
                 return Err(invalid("ogg page sequence", page.offset));
             }
-        } else if page.header[5] & 2 == 0 || page.sequence() != 0 {
+        } else if !page.is_bos() || page.sequence() != 0 {
             return Err(invalid("ogg bos page", page.offset));
         }
         selected_sequence = Some(page.sequence());
         if page.is_continued() != !pending.is_empty() {
             return Err(invalid("ogg packet continuation", page.offset));
         }
-        let packets_before_page = data.packets.len();
         let mut page_packet_indices = Vec::new();
         let mut body_at = 0usize;
         for lace in &page.lacing {
@@ -364,42 +406,43 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
             }
         }
         let granule = page.granule();
-        if granule >= 0 {
-            if !page_packet_indices.is_empty() {
-                let first_frame = data
-                    .packets
-                    .get(packets_before_page.saturating_sub(1))
-                    .map_or(0, |packet| packet.pts.saturating_add(packet.frames));
-                let span = (granule as u64).saturating_sub(first_frame);
-                let count = page_packet_indices.len() as u64;
-                let nominal = span.div_ceil(count).max(1);
-                let mut next_frame = first_frame;
-                for (relative, index) in page_packet_indices.iter().enumerate() {
-                    let packet = data
-                        .packets
-                        .get_mut(*index)
-                        .ok_or_else(|| invalid("ogg packet state", page.offset))?;
-                    packet.pts = next_frame;
-                    let end = if relative + 1 == page_packet_indices.len() {
-                        granule as u64
-                    } else {
-                        first_frame + nominal * (relative as u64 + 1)
-                    };
-                    packet.frames = end.saturating_sub(next_frame);
-                    next_frame = end;
-                }
-            }
-            last_granule = granule as u64;
-        } else if data.packets.len() == packets_before_page
-            && !page.lacing.is_empty()
-            && page.lacing.iter().any(|lace| *lace < 255)
-            && data.headers.len() < 3
-        {
+        if granule < -1 {
             return Err(invalid("ogg granule position", page.offset));
         }
-        if page.header[5] & 4 != 0 {
+        let has_audio = data.headers.len() == 3;
+        if granule >= 0 {
+            let granule = granule as u64;
+            if granule < last_granule {
+                return Err(invalid("ogg granule position", page.offset));
+            }
+            if has_audio && !page_packet_indices.is_empty() {
+                if page_packet_indices.len() != 1 {
+                    return Err(Error::Unsupported("multiple audio packets per page"));
+                }
+                let packet = data
+                    .packets
+                    .get_mut(page_packet_indices[0])
+                    .ok_or_else(|| invalid("ogg packet state", page.offset))?;
+                packet.pts = last_granule;
+                packet.frames = granule
+                    .checked_sub(last_granule)
+                    .ok_or_else(|| invalid("ogg granule position", page.offset))?;
+                if packet.frames == 0 {
+                    return Err(invalid("ogg granule position", page.offset));
+                }
+            } else if granule != last_granule && has_audio {
+                return Err(invalid("ogg granule position", page.offset));
+            }
+            last_granule = granule;
+        } else if has_audio && !page_packet_indices.is_empty() {
+            return Err(invalid("ogg granule position", page.offset));
+        }
+        if page.is_eos() {
             if !pending.is_empty() {
                 return Err(invalid("ogg eos packet continuation", page.offset));
+            }
+            if granule < 0 {
+                return Err(invalid("ogg granule position", page.offset));
             }
             selected_eos = true;
             saw_selected_eos = true;
@@ -456,9 +499,10 @@ impl Demuxer for OggDemuxer {
             out.data.clear();
             return Ok(false);
         };
+        let frames = u32::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
         out.track = self.tracks[0].id;
         out.pts = packet.pts;
-        out.frames = u32::try_from(packet.frames).unwrap_or(u32::MAX);
+        out.frames = frames;
         out.offset = packet.offset;
         out.data.clear();
         out.data
@@ -629,6 +673,220 @@ mod tests {
     }
 
     #[test]
+    fn accepts_zero_segment_page() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(page(SERIAL, 1, 0, -1, &[], &[]));
+        bytes.extend(packet_page(SERIAL, 2, 4, 64, &[&audio_packet(1)]));
+        let mut demuxer = open(bytes).expect("zero-segment Ogg pages are valid");
+        let mut packet = Packet::default();
+        assert!(
+            demuxer
+                .next_packet(&mut packet)
+                .expect("audio packet after empty page")
+        );
+        assert_eq!(packet.data, audio_packet(1));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_in_vendor_and_comments() {
+        let mut bad_vendor = vec![3];
+        bad_vendor.extend_from_slice(b"vorbis");
+        bad_vendor.extend_from_slice(&1u32.to_le_bytes());
+        bad_vendor.push(0xff);
+        bad_vendor.extend_from_slice(&0u32.to_le_bytes());
+        bad_vendor.push(1);
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &bad_vendor, &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 4, 64, &[&audio_packet(1)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "vorbis comment utf-8",
+                ..
+            })
+        ));
+
+        let mut bad_comment = vec![3];
+        bad_comment.extend_from_slice(b"vorbis");
+        bad_comment.extend_from_slice(&0u32.to_le_bytes());
+        bad_comment.extend_from_slice(&1u32.to_le_bytes());
+        bad_comment.extend_from_slice(&1u32.to_le_bytes());
+        bad_comment.push(0xff);
+        bad_comment.push(1);
+        let mut bytes = packet_page(
+            SERIAL,
+            0,
+            2,
+            0,
+            &[&identification(), &bad_comment, &setup()],
+        );
+        bytes.extend(packet_page(SERIAL, 1, 4, 64, &[&audio_packet(1)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "vorbis comment utf-8",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn derives_packet_spans_from_different_page_granule_deltas() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 48, &[&audio_packet(1)]));
+        bytes.extend(packet_page(SERIAL, 2, 4, 128, &[&audio_packet(2)]));
+        let mut demuxer = open(bytes).expect("valid stream with differing packet spans");
+        let mut packet = Packet::default();
+        assert!(demuxer.next_packet(&mut packet).expect("first packet"));
+        assert_eq!((packet.pts, packet.frames), (0, 48));
+        assert!(demuxer.next_packet(&mut packet).expect("second packet"));
+        assert_eq!((packet.pts, packet.frames), (48, 80));
+    }
+
+    #[test]
+    fn rejects_multiple_audio_packets_with_one_page_granule() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(
+            SERIAL,
+            1,
+            4,
+            128,
+            &[&audio_packet(1), &audio_packet(2)],
+        ));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Unsupported("multiple audio packets per page"))
+        ));
+    }
+
+    #[test]
+    fn rejects_packet_frame_count_overflow_instead_of_saturating() {
+        let frames = u64::from(u32::MAX) + 1;
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(
+            SERIAL,
+            1,
+            4,
+            frames as i64,
+            &[&audio_packet(1)],
+        ));
+        let mut demuxer = open(bytes).expect("track frame count permits input");
+        let mut packet = Packet::default();
+        assert!(matches!(
+            demuxer.next_packet(&mut packet),
+            Err(Error::Limit(vynamp_decode_core::LimitKind::Frames))
+        ));
+    }
+
+    #[test]
+    fn rejects_eos_granule_regression() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 0, 128, &[&audio_packet(1)]));
+        bytes.extend(packet_page(SERIAL, 2, 4, 64, &[&audio_packet(2)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg granule position",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_vorbis_comment_field_syntax() {
+        let mut invalid_comment = vec![3];
+        invalid_comment.extend_from_slice(b"vorbis");
+        invalid_comment.extend_from_slice(&0u32.to_le_bytes());
+        invalid_comment.extend_from_slice(&1u32.to_le_bytes());
+        invalid_comment.extend_from_slice(&3u32.to_le_bytes());
+        invalid_comment.extend_from_slice(b"abc");
+        invalid_comment.push(1);
+        let mut bytes = packet_page(
+            SERIAL,
+            0,
+            2,
+            0,
+            &[&identification(), &invalid_comment, &setup()],
+        );
+        bytes.extend(packet_page(SERIAL, 1, 4, 64, &[&audio_packet(1)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "vorbis comment field",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_negative_bitrate_in_identification_header() {
+        let mut bad = identification();
+        bad[16..20].copy_from_slice(&(-2i32).to_le_bytes());
+        let bytes = packet_page(SERIAL, 0, 2, 0, &[&bad, &comment(), &setup()]);
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "vorbis identification header",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_identification_header_reserved_flags() {
+        let mut bad = identification();
+        bad[29] = 0x81;
+        let bytes = packet_page(SERIAL, 0, 2, 0, &[&bad, &comment(), &setup()]);
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "vorbis identification header",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_bos_flag_after_stream_start() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 2, 64, &[&audio_packet(1)]));
+        bytes.extend(packet_page(SERIAL, 2, 4, 128, &[&audio_packet(2)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg bos page",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_selected_pages_after_eos() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 4, 64, &[&audio_packet(1)]));
+        bytes.extend(packet_page(SERIAL, 2, 0, 128, &[&audio_packet(2)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg page after eos",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_eos_without_completed_audio_granule() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        bytes.extend(packet_page(SERIAL, 1, 4, -1, &[&audio_packet(1)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg granule position",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn rejects_page_crc_corruption() {
         let mut bytes = stream(&[&audio_packet(1)]);
         let body = bytes.len() - 2;
@@ -682,6 +940,20 @@ mod tests {
     }
 
     #[test]
+    fn preserves_selected_continuation_across_foreign_interleaved_page() {
+        let large = large_setup();
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment()]);
+        bytes.extend(page(SERIAL, 1, 0, -1, &[255], &large[..255]));
+        bytes.extend(packet_page(77, 0, 2, 0, &[b"foreign"]));
+        bytes.extend(page(SERIAL, 2, 1, -1, &[255, 0], &large[255..]));
+        bytes.extend(packet_page(SERIAL, 3, 4, 64, &[&audio_packet(1)]));
+        let mut demuxer = open(bytes).expect("continued selected stream across interleaving");
+        let mut packet = Packet::default();
+        assert!(demuxer.next_packet(&mut packet).expect("audio packet"));
+        assert_eq!(packet.data, audio_packet(1));
+    }
+
+    #[test]
     fn ignores_interleaved_pages_from_other_serial_without_losing_selected_packets() {
         let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment()]);
         bytes.extend(packet_page(77, 0, 2, 0, &[b"foreign"]));
@@ -712,6 +984,40 @@ mod tests {
     }
 
     #[test]
+    fn rejects_missing_granule_when_page_completes_a_packet_before_continuation() {
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
+        let first = audio_packet(1);
+        let continued = vec![0x55; 255];
+        let mut body = first.clone();
+        body.extend_from_slice(&continued);
+        bytes.extend(page(SERIAL, 1, 0, -1, &[2, 255], &body));
+        bytes.extend(page(SERIAL, 2, 1 | 4, 128, &[0], &[]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg granule position",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_reserved_values_below_negative_one_for_granule_position() {
+        let large = large_setup();
+        let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment()]);
+        bytes.extend(page(SERIAL, 1, 0, -2, &[255], &large[..255]));
+        bytes.extend(page(SERIAL, 2, 1, -1, &[255, 0], &large[255..]));
+        bytes.extend(packet_page(SERIAL, 3, 4, 64, &[&audio_packet(1)]));
+        assert!(matches!(
+            open(bytes),
+            Err(Error::Invalid {
+                what: "ogg granule position",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn rejects_missing_eos_and_zero_segment_trailing_page() {
         let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
         bytes.extend(packet_page(SERIAL, 1, 0, 64, &[&audio_packet(1)]));
@@ -726,13 +1032,14 @@ mod tests {
         let mut bytes = packet_page(SERIAL, 0, 2, 0, &[&identification(), &comment(), &setup()]);
         bytes.extend(page(SERIAL, 1, 0, -1, &[], &[]));
         bytes.extend(packet_page(SERIAL, 2, 4, 64, &[&audio_packet(1)]));
-        assert!(matches!(
-            open(bytes),
-            Err(Error::Invalid {
-                what: "ogg page header",
-                ..
-            })
-        ));
+        let mut demuxer = open(bytes).expect("zero-segment Ogg pages are valid");
+        let mut packet = Packet::default();
+        assert!(
+            demuxer
+                .next_packet(&mut packet)
+                .expect("audio packet after empty page")
+        );
+        assert_eq!(packet.data, audio_packet(1));
     }
 
     #[test]
