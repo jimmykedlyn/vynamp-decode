@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use vynamp_decode::{AudioBuffer, Options, Reader, SampleFormat, open_path};
+use vynamp_decode::{
+    AudioBuffer, Error, Options, Reader, SampleFormat, VecSource, default_registry, open_path,
+};
 use vynamp_decode_testkit::{hex, sha256};
 
 fn dir() -> PathBuf {
@@ -85,8 +87,8 @@ fn read_float_wav(data: &[u8]) -> (u32, Vec<Vec<f32>>) {
     assert_eq!(bytes.len() % (channels * 4), 0);
     let mut planes = vec![Vec::new(); channels];
     for frame in bytes.chunks_exact(channels * 4) {
-        for (channel, chunk) in frame.chunks_exact(4).enumerate() {
-            planes[channel].push(f32::from_le_bytes(chunk.try_into().expect("f32 sample")));
+        for (channel, chunk) in frame.as_chunks::<4>().0.iter().enumerate() {
+            planes[channel].push(f32::from_le_bytes(*chunk));
         }
     }
     (rate, planes)
@@ -165,4 +167,59 @@ fn vorbis_in_ogg_matches_the_ffmpeg_reference() {
             "channel {channel}: seek slice differs"
         );
     }
+}
+
+#[test]
+fn ogg_probe_open_and_track_metadata_use_real_fixture() {
+    let entries = manifest();
+    let data = checked_bytes(&entries, "in.ogg");
+    let mut source = VecSource::new(data.clone());
+    let registry = default_registry();
+    let container = registry
+        .probe(&mut source, Some("ogg"), &Options::default().limits)
+        .expect("probe Ogg fixture");
+    assert_eq!(container.name, "ogg");
+
+    let mut demuxer = (container.open)(Box::new(VecSource::new(data)), &Options::default())
+        .expect("open Ogg container");
+    let track = demuxer.tracks().first().expect("Ogg track");
+    let entry = &entries["in.ogg"];
+    let track_id = track.id;
+    assert_eq!(track.codec, vynamp_decode::CodecId::Vorbis);
+    assert_eq!(track.sample_rate, entry.rate);
+    assert_eq!(usize::from(track.channels), entry.channels);
+    assert_eq!(track.frames, Some(entry.frames));
+    assert_eq!(track.delay, 0);
+    assert_eq!(track.padding, 0);
+    assert!(!track.codec_private.is_empty());
+
+    let mut packet = vynamp_decode::Packet::default();
+    assert!(demuxer.next_packet(&mut packet).expect("first Ogg packet"));
+    assert_eq!(packet.track, track_id);
+    assert!(!packet.data.is_empty());
+}
+
+#[test]
+fn facade_reports_probe_and_container_errors() {
+    let registry = default_registry();
+    let mut random = VecSource::new(b"not an audio file".to_vec());
+    assert!(matches!(
+        registry.probe(&mut random, None, &Options::default().limits),
+        Err(Error::Unsupported("container"))
+    ));
+
+    let mut damaged = checked_bytes(&manifest(), "in.ogg");
+    damaged[22] ^= 1;
+    let mut source = VecSource::new(damaged);
+    let container = registry
+        .probe(&mut source, Some("ogg"), &Options::default().limits)
+        .expect("damaged Ogg still probes by capture");
+    let result = (container.open)(Box::new(source), &Options::default());
+    assert!(matches!(
+        result,
+        Err(Error::Invalid {
+            what: "ogg crc",
+            ..
+        })
+    ));
 }
