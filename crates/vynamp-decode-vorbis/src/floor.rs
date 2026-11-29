@@ -2,10 +2,6 @@ use crate::bitreader::{BitReader, ilog};
 use crate::codebook::Codebook;
 use vynamp_decode_core::{Error, LimitKind, Result};
 
-#[expect(
-    dead_code,
-    reason = "The floor renderer consumes this table in the packet path."
-)]
 const FLOOR1_INVERSE_DB_TABLE: [f32; 256] = include!("floor_table.in");
 
 #[derive(Default)]

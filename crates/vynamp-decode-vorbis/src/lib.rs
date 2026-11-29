@@ -22,10 +22,6 @@ struct Mode {
     mapping: usize,
 }
 
-#[expect(
-    dead_code,
-    reason = "The setup mapping is retained for the pending Vorbis packet path."
-)]
 struct Mapping {
     mux: Vec<usize>,
     coupling: Vec<(usize, usize)>,
@@ -42,17 +38,15 @@ struct Setup {
 }
 
 /// Decoder for Vorbis I streams.
-#[expect(
-    dead_code,
-    reason = "The parsed setup is consumed by the packet decoder in the next unit."
-)]
 pub struct VorbisDecoder {
+    channels: u16,
     block_sizes: [usize; 2],
     modes: Vec<Mode>,
     codebooks: Vec<Codebook>,
     floors: Vec<Floor1>,
     residues: Vec<Residue>,
     mappings: Vec<Mapping>,
+    previous: Option<Vec<Vec<f32>>>,
 }
 
 impl VorbisDecoder {
@@ -106,21 +100,221 @@ impl VorbisDecoder {
         )?;
         Ok(Self {
             block_sizes,
+            channels: track.channels,
             modes: setup.modes,
             codebooks: setup.codebooks,
             floors: setup.floors,
             residues: setup.residues,
             mappings: setup.mappings,
+            previous: None,
         })
     }
 }
 
 impl Decoder for VorbisDecoder {
-    fn decode(&mut self, _packet: &Packet, _out: &mut AudioBuffer) -> Result<()> {
-        Err(Error::Unsupported("vorbis audio packet decoding"))
+    fn decode(&mut self, packet: &Packet, out: &mut AudioBuffer) -> Result<()> {
+        let mut bits = BitReader::new(&packet.data);
+        if bits.boolean()? {
+            return Err(Error::Invalid {
+                what: "vorbis audio packet",
+                offset: bits.offset(),
+            });
+        }
+        let mode_bits = ilog_u32(self.modes.len().saturating_sub(1) as u32);
+        let mode_index = bits.read(mode_bits)? as usize;
+        let mode = self.modes.get(mode_index).ok_or(Error::Invalid {
+            what: "vorbis audio mode",
+            offset: bits.offset(),
+        })?;
+        let n = self.block_sizes[usize::from(mode.block)];
+        let mapping_index = mode.mapping;
+        if mode.block {
+            let _previous = bits.boolean()?;
+            let _next = bits.boolean()?;
+        }
+        let mapping = self.mappings.get(mapping_index).ok_or(Error::Invalid {
+            what: "vorbis audio mapping",
+            offset: bits.offset(),
+        })?;
+        let channels = usize::from(self.channels);
+        let mut floor_curve = Vec::new();
+        floor_curve
+            .try_reserve_exact(channels)
+            .map_err(|_| Error::Limit(LimitKind::Frames))?;
+        let mut nonzero = Vec::new();
+        nonzero
+            .try_reserve_exact(channels)
+            .map_err(|_| Error::Limit(LimitKind::Frames))?;
+        nonzero.resize(channels, false);
+        for (channel, nonzero_channel) in nonzero.iter_mut().enumerate() {
+            let submap = *mapping.mux.get(channel).ok_or(Error::Invalid {
+                what: "vorbis audio mapping",
+                offset: bits.offset(),
+            })?;
+            let floor_index = *mapping.floors.get(submap).ok_or(Error::Invalid {
+                what: "vorbis audio floor",
+                offset: bits.offset(),
+            })?;
+            let floor = self.floors.get_mut(floor_index).ok_or(Error::Invalid {
+                what: "vorbis audio floor",
+                offset: bits.offset(),
+            })?;
+            floor.read_channel(&mut bits, &self.codebooks)?;
+            let mut curve = Vec::new();
+            curve
+                .try_reserve_exact(n / 2)
+                .map_err(|_| Error::Limit(LimitKind::Frames))?;
+            curve.resize(n / 2, 0.0);
+            if !floor.is_unused() {
+                floor.synthesize(n / 2, &mut curve);
+                *nonzero_channel = true;
+            }
+            floor_curve.push(curve);
+        }
+        for &(magnitude, angle) in &mapping.coupling {
+            let magnitude_nonzero = nonzero.get(magnitude).copied().ok_or(Error::Invalid {
+                what: "vorbis audio coupling",
+                offset: bits.offset(),
+            })?;
+            let angle_nonzero = nonzero.get(angle).copied().ok_or(Error::Invalid {
+                what: "vorbis audio coupling",
+                offset: bits.offset(),
+            })?;
+            if magnitude_nonzero || angle_nonzero {
+                nonzero[magnitude] = true;
+                nonzero[angle] = true;
+            }
+        }
+        let mut spectrum = Vec::new();
+        spectrum
+            .try_reserve_exact(channels)
+            .map_err(|_| Error::Limit(LimitKind::Frames))?;
+        for _ in 0..channels {
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(n / 2)
+                .map_err(|_| Error::Limit(LimitKind::Frames))?;
+            values.resize(n / 2, 0.0);
+            spectrum.push(values);
+        }
+        for submap in 0..mapping.floors.len() {
+            let residue_index = *mapping.residues.get(submap).ok_or(Error::Invalid {
+                what: "vorbis audio residue",
+                offset: bits.offset(),
+            })?;
+            let residue = self.residues.get(residue_index).ok_or(Error::Invalid {
+                what: "vorbis audio residue",
+                offset: bits.offset(),
+            })?;
+            let mut active = Vec::new();
+            active
+                .try_reserve_exact(channels)
+                .map_err(|_| Error::Limit(LimitKind::Frames))?;
+            for (_channel, (&mux, &is_nonzero)) in
+                mapping.mux.iter().zip(&nonzero).enumerate().take(channels)
+            {
+                active.push(mux == submap && is_nonzero);
+            }
+            residue.decode(&mut bits, n / 2, &self.codebooks, &mut spectrum, &active)?;
+        }
+        for &(magnitude, angle) in &mapping.coupling {
+            let (magnitude_samples, angle_samples) = spectrum.split_at_mut(angle.max(magnitude));
+            let (magnitude_samples, angle_samples) = if magnitude < angle {
+                (&mut magnitude_samples[magnitude], &mut angle_samples[0])
+            } else {
+                (
+                    &mut angle_samples[0],
+                    &mut magnitude_samples[magnitude - angle],
+                )
+            };
+            for (magnitude_sample, angle_sample) in magnitude_samples
+                .iter_mut()
+                .zip(angle_samples.iter_mut())
+                .take(n / 2)
+            {
+                let mag = *magnitude_sample;
+                let ang = *angle_sample;
+                (*magnitude_sample, *angle_sample) = if mag > 0.0 {
+                    if ang > 0.0 {
+                        (mag, mag - ang)
+                    } else {
+                        (mag + ang, mag)
+                    }
+                } else if ang > 0.0 {
+                    (mag, mag + ang)
+                } else {
+                    (mag, mag)
+                };
+            }
+        }
+        for (channel, samples) in spectrum.iter_mut().enumerate().take(channels) {
+            for (sample, &floor) in samples.iter_mut().zip(&floor_curve[channel]) {
+                *sample *= floor;
+            }
+        }
+        let mut pcm = Vec::new();
+        pcm.try_reserve_exact(channels)
+            .map_err(|_| Error::Limit(LimitKind::Frames))?;
+        let window = crate::dsp::window(n);
+        for (channel, spectrum_channel) in spectrum.iter().enumerate().take(channels) {
+            let _ = channel;
+            let mut values = vec![0.0; n];
+            crate::dsp::imdct(spectrum_channel, &mut values);
+            for (index, sample) in values.iter_mut().enumerate() {
+                let factor = if index < n / 2 {
+                    window[index]
+                } else {
+                    window[n - 1 - index]
+                };
+                *sample *= factor;
+            }
+            pcm.push(values);
+        }
+        let output_frames =
+            usize::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
+        let output_frames = output_frames.min(n.max(576));
+        out.reset(
+            vynamp_decode_core::SampleFormat::F32,
+            self.channels,
+            output_frames,
+        )?;
+        for (channel, samples) in pcm.iter().enumerate() {
+            let output = out.plane_f32_mut(channel).ok_or(Error::Invalid {
+                what: "vorbis output",
+                offset: bits.offset(),
+            })?;
+            let previous = self
+                .previous
+                .as_ref()
+                .and_then(|planes| planes.get(channel));
+            if let Some(previous) = previous {
+                if output_frames > samples.len() {
+                    let tail = output_frames - samples.len();
+                    let previous_start = previous.len().saturating_sub(tail);
+                    output[..tail].copy_from_slice(&previous[previous_start..]);
+                    output[tail..].copy_from_slice(samples);
+                } else {
+                    let overlap = output_frames.min(previous.len()).min(samples.len());
+                    for index in 0..overlap {
+                        output[index] = previous[previous.len() - overlap + index] + samples[index];
+                    }
+                    let available = samples.len().saturating_sub(overlap);
+                    let copy = available.min(output.len().saturating_sub(overlap));
+                    output[overlap..overlap + copy]
+                        .copy_from_slice(&samples[overlap..overlap + copy]);
+                }
+            } else {
+                output[..output_frames.min(samples.len())]
+                    .copy_from_slice(&samples[..output_frames.min(samples.len())]);
+            }
+        }
+        self.previous = Some(pcm);
+        Ok(())
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.previous = None;
+    }
 }
 
 fn read_headers<'a>(track: &'a Track, options: &Options) -> Result<Vec<&'a [u8]>> {
@@ -422,6 +616,39 @@ mod red_first_tests {
         }
     }
 
+    fn first_audio_packet() -> Vec<u8> {
+        let data = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/modern/vorbis/in.ogg"
+        ));
+        let mut at = 0usize;
+        let mut pending = Vec::new();
+        let mut headers = 0usize;
+        while at < data.len() {
+            assert_eq!(data.get(at..at + 4), Some(&b"OggS"[..]));
+            let header_end = at + 27;
+            let segment_count = usize::from(data[at + 26]);
+            let lace_end = header_end + segment_count;
+            let laces = &data[header_end..lace_end];
+            let mut body_at = lace_end;
+            for &lace in laces {
+                let end = body_at + usize::from(lace);
+                pending.extend_from_slice(&data[body_at..end]);
+                body_at = end;
+                if lace < 255 {
+                    if headers < 3 {
+                        headers += 1;
+                        pending.clear();
+                    } else {
+                        return pending;
+                    }
+                }
+            }
+            at = body_at;
+        }
+        panic!("fixture has no Vorbis audio packet");
+    }
+
     #[test]
     fn setup_fixture_is_accepted_and_decoder_is_ready() {
         let decoder = VorbisDecoder::new(&fixture_track(), &Options::default());
@@ -429,5 +656,28 @@ mod red_first_tests {
             decoder.is_ok(),
             "fixture setup must produce a usable decoder"
         );
+    }
+
+    #[test]
+    fn first_real_audio_packet_produces_non_empty_pcm() {
+        let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
+        let packet = vynamp_decode_core::Packet {
+            track: 1,
+            data: first_audio_packet(),
+            frames: 128,
+            ..Default::default()
+        };
+        let mut output = vynamp_decode_core::AudioBuffer::new();
+
+        vynamp_decode_core::Decoder::decode(&mut decoder, &packet, &mut output)
+            .expect("first real Vorbis packet must decode");
+
+        assert_eq!(output.format(), vynamp_decode_core::SampleFormat::F32);
+        assert!(output.frames() > 0, "packet must produce PCM frames");
+        assert!((0..output.channels()).any(|channel| {
+            output
+                .plane_f32(usize::from(channel))
+                .is_some_and(|samples| samples.iter().any(|sample| sample.abs() > 1.0e-6))
+        }));
     }
 }

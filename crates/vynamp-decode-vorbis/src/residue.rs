@@ -7,10 +7,6 @@ struct Classification {
     books: [usize; 8],
 }
 
-#[expect(
-    dead_code,
-    reason = "Residue state is consumed by the packet path in the next unit."
-)]
 pub(crate) struct Residue {
     kind: usize,
     begin: usize,
@@ -156,7 +152,7 @@ impl Residue {
                             &mut classes[first..last],
                         );
                     } else {
-                        for (channel_index, &channel) in participating.iter().enumerate() {
+                        for channel_index in 0..participating.len() {
                             let code = classbook.scalar(bits)?;
                             let start = channel_index * count + first;
                             decode_classes(
@@ -165,20 +161,21 @@ impl Residue {
                                 self.classifications.len(),
                                 &mut classes[start..start + last - first],
                             );
-                            let _ = channel;
                         }
                     }
                 }
                 for partition_index in first..last {
                     if self.kind == 2 {
                         let class = *classes.get(partition_index).ok_or_else(|| invalid(bits))?;
+                        let start = begin + partition_index * self.partition;
+                        let end = (start + self.partition).min(combined_length);
                         self.decode_partition(
                             bits,
                             codebooks,
                             pass,
                             class,
-                            begin + partition_index * self.partition,
-                            &mut interleaved,
+                            start,
+                            &mut interleaved[start..end],
                         )?;
                     } else {
                         for (channel_index, &channel) in participating.iter().enumerate() {
@@ -186,7 +183,7 @@ impl Residue {
                                 .get(channel_index * count + partition_index)
                                 .ok_or_else(|| invalid(bits))?;
                             let start = begin + partition_index * self.partition;
-                            let end = start + self.partition;
+                            let end = (start + self.partition).min(n);
                             let output = channels
                                 .get_mut(channel)
                                 .and_then(|samples| samples.get_mut(start..end))
@@ -201,6 +198,9 @@ impl Residue {
             for (index, sample) in interleaved.into_iter().enumerate() {
                 let channel = index % participating.len();
                 let frame = index / participating.len();
+                if frame >= n {
+                    break;
+                }
                 let target = channels
                     .get_mut(participating[channel])
                     .and_then(|samples| samples.get_mut(frame))
@@ -217,7 +217,7 @@ impl Residue {
         codebooks: &[Codebook],
         pass: usize,
         class: usize,
-        start: usize,
+        _start: usize,
         output: &mut [f32],
     ) -> Result<()> {
         if output.is_empty() {
@@ -252,7 +252,6 @@ impl Residue {
                 }
             }
         }
-        let _ = start;
         Ok(())
     }
 }
