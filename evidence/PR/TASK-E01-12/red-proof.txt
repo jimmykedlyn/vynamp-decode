@@ -68,3 +68,14 @@ valid fixture with multipacket audio pages: Unsupported("multiple audio packets 
 test result: FAILED. 0 passed; 1 failed
 
 The test uses tests/fixtures/modern/vorbis/in.ogg. It failed before implementation because the existing demux rejected the page containing 95 completed audio packets.
+
+Round 4 - overlap state regression (2026-11-29)
+
+$ cargo test -p vynamp-decode-vorbis --offline second_real_audio_packet_preserves_nonzero_overlap_state -- --exact --nocapture
+
+thread 'red_first_tests::second_real_audio_packet_preserves_nonzero_overlap_state' panicked at crates/vynamp-decode-vorbis/src/lib.rs:720:9:
+assertion failed: decoder.previous.as_ref().is_some_and(|planes|
+    { planes.iter().flatten().any(|sample| sample.abs() > 1.0e-6) })
+test result: FAILED. 0 passed; 1 failed; 8 filtered out
+
+The failure was caused by clearing pcm immediately before assigning self.previous. Removing only that clearing loop made the regression pass.

@@ -47,6 +47,7 @@ pub struct VorbisDecoder {
     residues: Vec<Residue>,
     mappings: Vec<Mapping>,
     previous: Option<Vec<Vec<f32>>>,
+    previous_block_size: Option<usize>,
 }
 
 impl VorbisDecoder {
@@ -107,6 +108,7 @@ impl VorbisDecoder {
             residues: setup.residues,
             mappings: setup.mappings,
             previous: None,
+            previous_block_size: None,
         })
     }
 }
@@ -234,17 +236,7 @@ impl Decoder for VorbisDecoder {
             {
                 let mag = *magnitude_sample;
                 let ang = *angle_sample;
-                (*magnitude_sample, *angle_sample) = if mag > 0.0 {
-                    if ang > 0.0 {
-                        (mag, mag - ang)
-                    } else {
-                        (mag + ang, mag)
-                    }
-                } else if ang > 0.0 {
-                    (mag, mag + ang)
-                } else {
-                    (mag, mag)
-                };
+                (*magnitude_sample, *angle_sample) = inverse_couple(mag, ang);
             }
         }
         for (channel, samples) in spectrum.iter_mut().enumerate().take(channels) {
@@ -255,65 +247,81 @@ impl Decoder for VorbisDecoder {
         let mut pcm = Vec::new();
         pcm.try_reserve_exact(channels)
             .map_err(|_| Error::Limit(LimitKind::Frames))?;
-        let window = crate::dsp::window(n);
-        for (channel, spectrum_channel) in spectrum.iter().enumerate().take(channels) {
-            let _ = channel;
+        for spectrum_channel in spectrum.iter().take(channels) {
             let mut values = vec![0.0; n];
             crate::dsp::imdct(spectrum_channel, &mut values);
-            for (index, sample) in values.iter_mut().enumerate() {
-                let factor = if index < n / 2 {
-                    window[index]
-                } else {
-                    window[n - 1 - index]
-                };
-                *sample *= factor;
-            }
             pcm.push(values);
         }
-        let output_frames =
-            usize::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
-        let output_frames = output_frames.min(n.max(576));
+        let Some(previous_size) = self.previous_block_size else {
+            let output_frames =
+                usize::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
+            out.reset(
+                vynamp_decode_core::SampleFormat::F32,
+                self.channels,
+                output_frames,
+            )?;
+            for (channel, samples) in pcm.iter().enumerate() {
+                let output = out.plane_f32_mut(channel).ok_or(Error::Invalid {
+                    what: "vorbis output",
+                    offset: bits.offset(),
+                })?;
+                let count = output.len().min(samples.len());
+                output[..count].copy_from_slice(&samples[..count]);
+            }
+            self.previous = Some(pcm);
+            self.previous_block_size = Some(n);
+            return Ok(());
+        };
+        let output_frames = (previous_size + n) / 4;
         out.reset(
             vynamp_decode_core::SampleFormat::F32,
             self.channels,
             output_frames,
         )?;
-        for (channel, samples) in pcm.iter().enumerate() {
+        let window_size = previous_size.min(n);
+        let window = crate::dsp::window(window_size);
+        for (channel, current) in pcm.iter_mut().enumerate() {
+            let previous = self
+                .previous
+                .as_ref()
+                .and_then(|planes| planes.get(channel))
+                .ok_or(Error::Invalid {
+                    what: "vorbis overlap state",
+                    offset: bits.offset(),
+                })?;
             let output = out.plane_f32_mut(channel).ok_or(Error::Invalid {
                 what: "vorbis output",
                 offset: bits.offset(),
             })?;
-            let previous = self
-                .previous
-                .as_ref()
-                .and_then(|planes| planes.get(channel));
-            if let Some(previous) = previous {
-                if output_frames > samples.len() {
-                    let tail = output_frames - samples.len();
-                    let previous_start = previous.len().saturating_sub(tail);
-                    output[..tail].copy_from_slice(&previous[previous_start..]);
-                    output[tail..].copy_from_slice(samples);
-                } else {
-                    let overlap = output_frames.min(previous.len()).min(samples.len());
-                    for index in 0..overlap {
-                        output[index] = previous[previous.len() - overlap + index] + samples[index];
-                    }
-                    let available = samples.len().saturating_sub(overlap);
-                    let copy = available.min(output.len().saturating_sub(overlap));
-                    output[overlap..overlap + copy]
-                        .copy_from_slice(&samples[overlap..overlap + copy]);
-                }
-            } else {
-                output[..output_frames.min(samples.len())]
-                    .copy_from_slice(&samples[..output_frames.min(samples.len())]);
+            if !crate::dsp::overlap_add(previous, previous_size, current, n, &window, output) {
+                return Err(Error::Invalid {
+                    what: "vorbis overlap state",
+                    offset: bits.offset(),
+                });
             }
         }
         self.previous = Some(pcm);
+        self.previous_block_size = Some(n);
         Ok(())
     }
 
     fn reset(&mut self) {
         self.previous = None;
+        self.previous_block_size = None;
+    }
+}
+
+fn inverse_couple(magnitude: f32, angle: f32) -> (f32, f32) {
+    if magnitude > 0.0 {
+        if angle > 0.0 {
+            (magnitude, magnitude - angle)
+        } else {
+            (magnitude + angle, magnitude)
+        }
+    } else if angle > 0.0 {
+        (magnitude, magnitude + angle)
+    } else {
+        (magnitude - angle, magnitude)
     }
 }
 
@@ -617,6 +625,10 @@ mod red_first_tests {
     }
 
     fn first_audio_packet() -> Vec<u8> {
+        audio_packet(0)
+    }
+
+    fn audio_packet(wanted: usize) -> Vec<u8> {
         let data = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/modern/vorbis/in.ogg"
@@ -624,6 +636,7 @@ mod red_first_tests {
         let mut at = 0usize;
         let mut pending = Vec::new();
         let mut headers = 0usize;
+        let mut audio_packets = 0usize;
         while at < data.len() {
             assert_eq!(data.get(at..at + 4), Some(&b"OggS"[..]));
             let header_end = at + 27;
@@ -639,14 +652,17 @@ mod red_first_tests {
                     if headers < 3 {
                         headers += 1;
                         pending.clear();
-                    } else {
+                    } else if audio_packets == wanted {
                         return pending;
+                    } else {
+                        audio_packets += 1;
+                        pending.clear();
                     }
                 }
             }
             at = body_at;
         }
-        panic!("fixture has no Vorbis audio packet");
+        panic!("fixture has no requested Vorbis audio packet");
     }
 
     #[test]
@@ -679,5 +695,40 @@ mod red_first_tests {
                 .plane_f32(usize::from(channel))
                 .is_some_and(|samples| samples.iter().any(|sample| sample.abs() > 1.0e-6))
         }));
+    }
+
+    #[test]
+    fn second_real_audio_packet_preserves_nonzero_overlap_state() {
+        let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
+        let mut output = vynamp_decode_core::AudioBuffer::new();
+        for packet_index in 0..=1 {
+            let packet = vynamp_decode_core::Packet {
+                track: 1,
+                data: audio_packet(packet_index),
+                frames: 128,
+                ..Default::default()
+            };
+            vynamp_decode_core::Decoder::decode(&mut decoder, &packet, &mut output)
+                .expect("real Vorbis packet must decode");
+        }
+
+        assert!(
+            decoder.previous.as_ref().is_some_and(|planes| {
+                planes.iter().flatten().any(|sample| sample.abs() > 1.0e-6)
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod coupling_tests {
+    use super::inverse_couple;
+
+    #[test]
+    fn inverse_coupling_handles_all_sign_quadrants() {
+        assert_eq!(inverse_couple(2.0, 3.0), (2.0, -1.0));
+        assert_eq!(inverse_couple(2.0, -3.0), (-1.0, 2.0));
+        assert_eq!(inverse_couple(-2.0, 3.0), (-2.0, 1.0));
+        assert_eq!(inverse_couple(-2.0, -3.0), (1.0, -2.0));
     }
 }
