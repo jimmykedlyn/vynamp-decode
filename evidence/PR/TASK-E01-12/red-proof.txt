@@ -124,3 +124,22 @@ Result: passed.
 
 $ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml --workspace --offline
 Result: 27 passed, 2 failed in pre-existing facade tests. Both failures expect five containers/codecs while the registry now includes Ogg as the sixth container. No facade test was changed; this remains an out-of-scope suite limitation.
+
+Follow-up — facade registry expectation red/green (2026-11-30)
+
+The Ogg and Vorbis features are enabled by default in crates/vynamp-decode/Cargo.toml (`default = [..., "ogg", "vorbis"]`) and the facade registers their container/codec descriptors. Thus the count and enumeration tests were stale expectations for this same task, not unrelated failures.
+
+Red:
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test facade --offline codec_lookup -- --exact --nocapture
+thread 'codec_lookup' panicked at crates/vynamp-decode/tests/facade.rs:833:5:
+assertion `left == right` failed
+left: 6
+right: 5
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test facade --offline registry_enumerates_names_extensions_and_verification -- --exact --nocapture
+thread 'registry_enumerates_names_extensions_and_verification' panicked at crates/vynamp-decode/tests/facade.rs:916:5:
+assertion `left == right` failed
+left: ["ogg", "riff", "aiff", "flac", "mpa", "mp4"]
+right: ["riff", "aiff", "flac", "mpa", "mp4"]
+
+After adding feature-gated expected Ogg container and Vorbis codec entries and making the count feature-aware, both focused facade tests pass. No production code or unrelated facade expectation changed.
