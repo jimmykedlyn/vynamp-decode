@@ -143,6 +143,10 @@ impl Decoder for VorbisDecoder {
         floor_curve
             .try_reserve_exact(channels)
             .map_err(|_| Error::Limit(LimitKind::Frames))?;
+        let mut floor_used = Vec::new();
+        floor_used
+            .try_reserve_exact(channels)
+            .map_err(|_| Error::Limit(LimitKind::Frames))?;
         let mut nonzero = Vec::new();
         nonzero
             .try_reserve_exact(channels)
@@ -167,10 +171,12 @@ impl Decoder for VorbisDecoder {
                 .try_reserve_exact(n / 2)
                 .map_err(|_| Error::Limit(LimitKind::Frames))?;
             curve.resize(n / 2, 0.0);
-            if !floor.is_unused() {
+            let used = !floor.is_unused();
+            if used {
                 floor.synthesize(n / 2, &mut curve);
                 *nonzero_channel = true;
             }
+            floor_used.push(used);
             floor_curve.push(curve);
         }
         for &(magnitude, angle) in &mapping.coupling {
@@ -239,11 +245,7 @@ impl Decoder for VorbisDecoder {
                 (*magnitude_sample, *angle_sample) = inverse_couple(mag, ang);
             }
         }
-        for (channel, samples) in spectrum.iter_mut().enumerate().take(channels) {
-            for (sample, &floor) in samples.iter_mut().zip(&floor_curve[channel]) {
-                *sample *= floor;
-            }
-        }
+        apply_floor(&mut spectrum, &floor_curve, &floor_used);
         let mut pcm = Vec::new();
         pcm.try_reserve_exact(channels)
             .map_err(|_| Error::Limit(LimitKind::Frames))?;
@@ -308,6 +310,16 @@ impl Decoder for VorbisDecoder {
     fn reset(&mut self) {
         self.previous = None;
         self.previous_block_size = None;
+    }
+}
+
+fn apply_floor(spectrum: &mut [Vec<f32>], curves: &[Vec<f32>], used: &[bool]) {
+    for (channel, samples) in spectrum.iter_mut().enumerate() {
+        if used.get(channel).copied().unwrap_or(false) {
+            for (sample, &floor) in samples.iter_mut().zip(&curves[channel]) {
+                *sample *= floor;
+            }
+        }
     }
 }
 
@@ -730,5 +742,22 @@ mod coupling_tests {
         assert_eq!(inverse_couple(2.0, -3.0), (-1.0, 2.0));
         assert_eq!(inverse_couple(-2.0, 3.0), (-2.0, 1.0));
         assert_eq!(inverse_couple(-2.0, -3.0), (1.0, -2.0));
+    }
+}
+
+#[cfg(test)]
+mod floor_application_tests {
+    use super::{apply_floor, inverse_couple};
+
+    #[test]
+    fn unused_floor_preserves_residue_on_coupled_channel() {
+        let (magnitude, angle) = inverse_couple(2.0, -1.0);
+        let mut spectrum = vec![vec![magnitude], vec![angle]];
+        let curves = vec![vec![0.5], vec![0.0]];
+        let used = [true, false];
+
+        apply_floor(&mut spectrum, &curves, &used);
+
+        assert_eq!(spectrum, vec![vec![0.5], vec![2.0]]);
     }
 }

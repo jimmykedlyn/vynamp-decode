@@ -79,3 +79,19 @@ assertion failed: decoder.previous.as_ref().is_some_and(|planes|
 test result: FAILED. 0 passed; 1 failed; 8 filtered out
 
 The failure was caused by clearing pcm immediately before assigning self.previous. Removing only that clearing loop made the regression pass.
+
+Round 5 - floor-unused preservation (2026-11-29)
+
+$ cargo test -p vynamp-decode-vorbis --offline floor_application_tests::unused_floor_preserves_residue_on_coupled_channel -- --exact --nocapture
+
+Before the fix, the test failed at crates/vynamp-decode-vorbis/src/lib.rs:759:9:
+left: [[0.5], [0.0]]
+right: [[0.5], [2.0]]
+
+After retaining floor_used and applying curves only to used floors, the test passed: 1 passed; 9 filtered out.
+
+$ cargo test -p vynamp-decode --features vorbis --offline --test ogg_vorbis vorbis_in_ogg_matches_the_ffmpeg_reference -- --exact --nocapture
+
+The oracle still failed at crates/vynamp-decode/tests/ogg_vorbis.rs:149:
+channel 0: SNR 0.00 dB is below 90 dB
+Result: floor-unused correction is green in isolation, but the SNR remained 0.00 dB.
