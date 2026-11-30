@@ -6,13 +6,14 @@ pub(crate) fn imdct(input: &[f32], output: &mut [f32]) {
         output.fill(0.0);
         return;
     }
-    let scale = 2.0 / n as f64;
+    let scale = 1.0;
 
     for (sample, output) in output.iter_mut().enumerate() {
         let mut sum = 0.0f64;
         for (coefficient, &value) in input.iter().enumerate() {
-            let angle =
-                PI / n as f64 * (sample as f64 + 0.5 + n as f64 / 2.0) * (coefficient as f64 + 0.5);
+            let angle = 2.0 * PI / n as f64
+                * (sample as f64 + 0.5 + n as f64 / 4.0)
+                * (coefficient as f64 + 0.5);
             sum += f64::from(value) * angle.cos();
         }
         *output = (sum * scale) as f32;
@@ -83,14 +84,14 @@ mod tests {
         let mut output = [0.0f32; 8];
         imdct(&[1.0, 0.0, 0.0, 0.0], &mut output);
         let expected = [
-            0.15859832,
-            0.11784918,
-            0.07257117,
-            0.024504285,
-            -0.024504285,
-            -0.07257117,
-            -0.11784918,
-            -0.15859832,
+            0.55557024,
+            0.19509032,
+            -0.19509032,
+            -0.55557024,
+            -0.8314696,
+            -0.98078525,
+            -0.98078525,
+            -0.8314696,
         ];
         for (actual, expected) in output.iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
@@ -134,14 +135,14 @@ mod vorbis_reference_tests {
         let mut output = [0.0f32; 8];
         imdct(&input, &mut output);
         let expected = [
-            0.344257_54,
-            0.345380_30,
-            0.080885_92,
-            -0.027799_78,
-            0.027799_78,
-            -0.080885_92,
-            -0.345380_30,
-            -0.344257_54,
+            1.6070726,
+            -0.03062537,
+            0.03062537,
+            -1.6070726,
+            0.9857466,
+            -0.44122952,
+            -0.44122952,
+            0.9857466,
         ];
         for (actual, expected) in output.iter().zip(expected) {
             assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");

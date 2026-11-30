@@ -861,9 +861,13 @@ impl Demuxer for OggDemuxer {
             return Err(Error::Unsupported("track"));
         }
         let end = frame.min(self.tracks[0].frames.unwrap_or(frame));
-        let index = self
+        let covering = self
             .packets
-            .partition_point(|packet| packet.pts.saturating_add(packet.frames) <= end)
+            .partition_point(|packet| packet.pts.saturating_add(packet.frames) <= end);
+        // Vorbis overlap-add needs the packet immediately before the target packet. Decode it as
+        // preroll after the reader resets the codec, then discard its output on the reader timeline.
+        let index = covering
+            .saturating_sub(1)
             .min(self.packets.len().saturating_sub(1));
         self.next = index;
         let landing_frame = self.packets.get(index).map_or(0, |packet| packet.pts);
@@ -1314,7 +1318,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_returns_packet_suffix_covering_requested_frame() {
+    fn seek_returns_previous_packet_for_overlap_preroll() {
         let mut demuxer = open(stream(&[
             &audio_packet(1),
             &audio_packet(2),
@@ -1325,10 +1329,10 @@ mod tests {
         assert!(seek.frame <= 130);
         assert_eq!(seek.frame + seek.preroll, 130);
         let mut packet = Packet::default();
-        assert!(demuxer.next_packet(&mut packet).expect("target packet"));
+        assert!(demuxer.next_packet(&mut packet).expect("preroll packet"));
         assert_eq!(packet.pts, seek.frame);
         assert_eq!(packet.frames, 64);
-        assert_eq!(packet.data, audio_packet(3));
+        assert_eq!(packet.data, audio_packet(2));
     }
 
     #[test]

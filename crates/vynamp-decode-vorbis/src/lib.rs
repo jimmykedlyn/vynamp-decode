@@ -586,7 +586,7 @@ mod residue;
 
 #[cfg(test)]
 mod red_first_tests {
-    use super::VorbisDecoder;
+    use super::{VorbisDecoder, apply_floor, ilog_u32, inverse_couple};
     use vynamp_decode_core::{CodecId, GaplessKind, Options, Track};
 
     fn fixture_track() -> Track {
@@ -707,6 +707,150 @@ mod red_first_tests {
                 .plane_f32(usize::from(channel))
                 .is_some_and(|samples| samples.iter().any(|sample| sample.abs() > 1.0e-6))
         }));
+    }
+
+    #[test]
+    fn first_real_audio_packet_with_zero_frames_stores_state_without_output() {
+        let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
+        let packet = vynamp_decode_core::Packet {
+            track: 1,
+            data: first_audio_packet(),
+            frames: 0,
+            ..Default::default()
+        };
+        let mut output = vynamp_decode_core::AudioBuffer::new();
+
+        vynamp_decode_core::Decoder::decode(&mut decoder, &packet, &mut output)
+            .expect("first real Vorbis packet must decode");
+
+        assert_eq!(output.frames(), 0);
+        assert!(
+            decoder.previous.as_ref().is_some_and(|planes| {
+                planes.iter().flatten().any(|sample| sample.abs() > 1.0e-6)
+            })
+        );
+        assert!(decoder.previous_block_size.is_some());
+    }
+
+    #[test]
+    fn first_real_audio_packet_reports_pipeline_amplitude() {
+        let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
+        let packet = vynamp_decode_core::Packet {
+            track: 1,
+            data: first_audio_packet(),
+            frames: 128,
+            ..Default::default()
+        };
+        let mut bits = crate::bitreader::BitReader::new(&packet.data);
+        assert!(!bits.boolean().unwrap());
+        let mode_index = bits
+            .read(ilog_u32(decoder.modes.len().saturating_sub(1) as u32))
+            .unwrap();
+        let (block, mapping_index) = {
+            let mode = decoder.modes.get(mode_index as usize).unwrap();
+            (mode.block, mode.mapping)
+        };
+        let n = decoder.block_sizes[usize::from(block)];
+        if block {
+            bits.boolean().unwrap();
+            bits.boolean().unwrap();
+        }
+        let mapping = decoder.mappings.get(mapping_index).unwrap();
+        let mux = mapping.mux.clone();
+        let coupling = mapping.coupling.clone();
+        let floors = mapping.floors.clone();
+        let residues = mapping.residues.clone();
+        let channels = usize::from(decoder.channels);
+        let mut curves = Vec::new();
+        let mut used = Vec::new();
+        let mut nonzero = vec![false; channels];
+        for channel in 0..channels {
+            let floor_index = floors[mux[channel]];
+            let floor = decoder.floors.get_mut(floor_index).unwrap();
+            floor.read_channel(&mut bits, &decoder.codebooks).unwrap();
+            let mut curve = vec![0.0; n / 2];
+            let is_used = !floor.is_unused();
+            if is_used {
+                floor.synthesize(n / 2, &mut curve);
+                nonzero[channel] = true;
+            }
+            curves.push(curve);
+            used.push(is_used);
+        }
+        let mut spectrum = vec![vec![0.0; n / 2]; channels];
+        for (submap, &residue_index) in residues.iter().enumerate().take(floors.len()) {
+            let residue = decoder.residues.get(residue_index).unwrap();
+            let active: Vec<_> = mux
+                .iter()
+                .zip(&nonzero)
+                .map(|(&submap_index, &is_nonzero)| submap_index == submap && is_nonzero)
+                .collect();
+            residue
+                .decode(&mut bits, n / 2, &decoder.codebooks, &mut spectrum, &active)
+                .unwrap();
+        }
+        let peak = |planes: &[Vec<f32>]| {
+            planes
+                .iter()
+                .flatten()
+                .map(|sample| sample.abs())
+                .fold(0.0, f32::max)
+        };
+        let residue_peak = peak(&spectrum);
+        for &(magnitude, angle) in &coupling {
+            let (magnitude_samples, angle_samples) = spectrum.split_at_mut(angle.max(magnitude));
+            let (magnitude_samples, angle_samples) = if magnitude < angle {
+                (&mut magnitude_samples[magnitude], &mut angle_samples[0])
+            } else {
+                (
+                    &mut angle_samples[0],
+                    &mut magnitude_samples[magnitude - angle],
+                )
+            };
+            for (magnitude_sample, angle_sample) in magnitude_samples.iter_mut().zip(angle_samples)
+            {
+                (*magnitude_sample, *angle_sample) =
+                    inverse_couple(*magnitude_sample, *angle_sample);
+            }
+        }
+        let coupled_peak = peak(&spectrum);
+        apply_floor(&mut spectrum, &curves, &used);
+        let floor_peak = peak(&curves);
+        let post_floor_peak = peak(&spectrum);
+        let mut pcm = Vec::new();
+        for spectrum_channel in &spectrum {
+            let mut values = vec![0.0; n];
+            crate::dsp::imdct(spectrum_channel, &mut values);
+            pcm.push(values);
+        }
+        let pcm_peak = peak(&pcm);
+        eprintln!(
+            "n={n}, residue_peak={residue_peak:.6}, coupled_peak={coupled_peak:.6}, \
+             floor_peak={floor_peak:.6}, post_floor_peak={post_floor_peak:.6}, pcm_peak={pcm_peak:.6}"
+        );
+        assert!(
+            pcm_peak > 0.1,
+            "PCM amplitude lost by IMDCT or earlier stage"
+        );
+    }
+
+    #[test]
+    fn imdct_matches_the_vorbis_definition_without_extra_scaling() {
+        let mut output = [0.0f32; 8];
+        crate::dsp::imdct(&[1.0, 0.0, 0.0, 0.0], &mut output);
+        let expected = [
+            0.55557024,
+            0.19509032,
+            -0.19509032,
+            -0.55557024,
+            -0.8314696,
+            -0.98078525,
+            -0.98078525,
+            -0.8314696,
+        ];
+        for (actual, expected) in output.iter().zip(expected) {
+            assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");
+        }
     }
 
     #[test]
