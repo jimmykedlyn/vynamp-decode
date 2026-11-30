@@ -163,6 +163,11 @@ nome próprio e uma TASK dona. O ID sem sufixo não é mais usado.
 > texto da linha `DECODE-AC-55` da tabela acima nesse commit e não alcança `DECODE-AC-56`
 > nem `-57`, que seguem autorados e não aprovados. O resto deste arquivo continua
 > rascunho.
+>
+> **`DECODE-AC-56` aprovado pelo mantenedor em 2026-11-30,** a pedido dele, para
+> desbloquear a `TASK-E01-13`. A aprovação vale exclusivamente pelo texto atual da linha
+> `DECODE-AC-56` da tabela acima e não alcança `DECODE-AC-55`, `DECODE-AC-57` nem
+> qualquer outra seção desta spec.
 
 ### Critérios que esta spec **não** fixa
 
