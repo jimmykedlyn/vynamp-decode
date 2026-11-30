@@ -1,0 +1,158 @@
+$ cargo test -p vynamp-decode --test ogg_vorbis --locked -- --nocapture
+   Compiling vynamp-decode v0.0.0 (D:\Projects\vynamp\libs\decode\.worktrees\claude\task-e01-12\crates\vynamp-decode)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.46s
+     Running tests\ogg_vorbis.rs (target\debug\deps\ogg_vorbis-595dae5600ca4f79.exe)
+
+running 1 test
+
+thread 'vorbis_in_ogg_matches_the_ffmpeg_reference' (99464) panicked at crates\vynamp-decode\tests\ogg_vorbis.rs:102:75:
+open Ogg Vorbis: Unsupported("container")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vorbis_in_ogg_matches_the_ffmpeg_reference ... FAILED
+
+failures:
+
+failures:
+    vorbis_in_ogg_matches_the_ffmpeg_reference
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p vynamp-decode --test ogg_vorbis`
+
+$ cargo test -p vynamp-decode --test ogg_vorbis --offline -- --nocapture
+thread 'vorbis_in_ogg_matches_the_ffmpeg_reference' panicked at crates/vynamp-decode/tests/ogg_vorbis.rs:124:75:
+open Ogg Vorbis: Unsupported("vorbis decoder")
+test result: FAILED. 0 passed; 1 failed
+
+This second red proof confirms the facade and Ogg demuxer are reached before the missing Vorbis implementation.
+
+Round 1/5 — correction red proofs
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_multiple_audio_packets_with_one_page_granule -- --nocapture
+thread 'tests::rejects_multiple_audio_packets_with_one_page_granule' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Unsupported("multiple audio packets per page")))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_reserved_values_below_negative_one_for_granule_position -- --nocapture
+thread 'tests::rejects_reserved_values_below_negative_one_for_granule_position' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "ogg granule position", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_missing_granule_when_page_completes_a_packet_before_continuation -- --nocapture
+thread 'tests::rejects_missing_granule_when_page_completes_a_packet_before_continuation' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "ogg granule position", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+$ cargo test -p vynamp-decode-ogg --offline rejects_invalid_vorbis_comment_field_syntax -- --nocapture
+thread 'tests::rejects_invalid_vorbis_comment_field_syntax' panicked:
+assertion failed: matches!(open(bytes), Err(Error::Invalid { what: "vorbis comment field", .. }))
+test result: FAILED. 0 passed; 1 failed
+
+The zero-segment test initially asserted invalidity, then was corrected: RFC-valid pages can have no segments. The old parser rejected this valid case with `Invalid { what: "ogg page header", offset: 91 }`; after correction, the same test verifies a following audio packet remains readable.
+
+Round 2 — multipacket timeline acceptance red (2026-11-28)
+
+$ cargo test -p vynamp-decode-ogg --offline derives_distinct_packet_spans_for_multiple_packets_on_one_page -- --nocapture
+thread 'tests::derives_distinct_packet_spans_for_multiple_packets_on_one_page' panicked:
+valid multipacket audio page: Unsupported("multiple audio packets per page")
+test result: FAILED. 0 passed; 1 failed
+
+An earlier parser attempt failed at setup parsing (`Invalid { what: "vorbis setup header", offset: 76 }`) and was discarded; it does not count as the criterion's functional red. This final red confirms the current unsupported path, not correct duration values. The supplied synthetic 15-byte setup packet is not a valid Vorbis setup, so no green implementation or commit is claimed.
+
+
+Round 3 � fixture-backed multipacket red (2026-11-29)
+
+$ cargo test -p vynamp-decode-ogg --offline demultiplexes_real_vorbis_packets_sharing_a_page -- --nocapture
+thread 'tests::demultiplexes_real_vorbis_packets_sharing_a_page' panicked:
+valid fixture with multipacket audio pages: Unsupported("multiple audio packets per page")
+test result: FAILED. 0 passed; 1 failed
+
+The test uses tests/fixtures/modern/vorbis/in.ogg. It failed before implementation because the existing demux rejected the page containing 95 completed audio packets.
+
+Round 4 - overlap state regression (2026-11-29)
+
+$ cargo test -p vynamp-decode-vorbis --offline second_real_audio_packet_preserves_nonzero_overlap_state -- --exact --nocapture
+
+thread 'red_first_tests::second_real_audio_packet_preserves_nonzero_overlap_state' panicked at crates/vynamp-decode-vorbis/src/lib.rs:720:9:
+assertion failed: decoder.previous.as_ref().is_some_and(|planes|
+    { planes.iter().flatten().any(|sample| sample.abs() > 1.0e-6) })
+test result: FAILED. 0 passed; 1 failed; 8 filtered out
+
+The failure was caused by clearing pcm immediately before assigning self.previous. Removing only that clearing loop made the regression pass.
+
+Round 5 - floor-unused preservation (2026-11-29)
+
+$ cargo test -p vynamp-decode-vorbis --offline floor_application_tests::unused_floor_preserves_residue_on_coupled_channel -- --exact --nocapture
+
+Before the fix, the test failed at crates/vynamp-decode-vorbis/src/lib.rs:759:9:
+left: [[0.5], [0.0]]
+right: [[0.5], [2.0]]
+
+After retaining floor_used and applying curves only to used floors, the test passed: 1 passed; 9 filtered out.
+
+$ cargo test -p vynamp-decode --features vorbis --offline --test ogg_vorbis vorbis_in_ogg_matches_the_ffmpeg_reference -- --exact --nocapture
+
+The oracle still failed at crates/vynamp-decode/tests/ogg_vorbis.rs:149:
+channel 0: SNR 0.00 dB is below 90 dB
+Result: floor-unused correction is green in isolation, but the SNR remained 0.00 dB.
+
+Round 6 - IMDCT and seek regression (2026-11-30)
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode-vorbis --lib --offline imdct_matches_the_vorbis_definition_without_extra_scaling -- --exact --nocapture
+
+Before the fix, the direct Vorbis IMDCT test failed with:
+0.15859832 != 0.55557024
+
+After using the normative phase and removing the extra 2/n scale, the focused IMDCT test passed.
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test ogg_vorbis_diagnostic --offline -- --nocapture
+
+Before the seek fix, the permanent seek regression reported:
+target=24000, landed_position=24000, linear_len=48000, seek_len=24000, previous_packet=Some((23808, 128, 7376)), landing_packet=(23936, 128, 7423), first_deviation=Some(0)
+
+The Ogg demuxer was landing on the packet covering the target without supplying the preceding packet needed to warm Vorbis overlap state. The fix starts at the preceding packet; the same test now reports first_deviation=None and passes. This test remains because it checks the acceptance criterion through the public Reader API and records packet timeline state that the equality-only oracle does not expose.
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test ogg_vorbis --offline -- --exact vorbis_in_ogg_matches_the_ffmpeg_reference --nocapture
+
+Result: 1 passed, 2 filtered out. The FFmpeg oracle and midpoint seek slice pass.
+
+$ cargo fmt --all -- --check
+Result: passed.
+
+$ cargo clippy --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml --workspace --all-targets --offline -- -D warnings
+Result: passed.
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml --workspace --offline
+Result: 27 passed, 2 failed in pre-existing facade tests. Both failures expect five containers/codecs while the registry now includes Ogg as the sixth container. No facade test was changed; this remains an out-of-scope suite limitation.
+
+Follow-up — facade registry expectation red/green (2026-11-30)
+
+The Ogg and Vorbis features are enabled by default in crates/vynamp-decode/Cargo.toml (`default = [..., "ogg", "vorbis"]`) and the facade registers their container/codec descriptors. Thus the count and enumeration tests were stale expectations for this same task, not unrelated failures.
+
+Red:
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test facade --offline codec_lookup -- --exact --nocapture
+thread 'codec_lookup' panicked at crates/vynamp-decode/tests/facade.rs:833:5:
+assertion `left == right` failed
+left: 6
+right: 5
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode --test facade --offline registry_enumerates_names_extensions_and_verification -- --exact --nocapture
+thread 'registry_enumerates_names_extensions_and_verification' panicked at crates/vynamp-decode/tests/facade.rs:916:5:
+assertion `left == right` failed
+left: ["ogg", "riff", "aiff", "flac", "mpa", "mp4"]
+right: ["riff", "aiff", "flac", "mpa", "mp4"]
+
+After adding feature-gated expected Ogg container and Vorbis codec entries and making the count feature-aware, both focused facade tests pass. No production code or unrelated facade expectation changed.
+
+Follow-up — inverse coupling index red/green (2026-11-30)
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode-vorbis --lib --offline red_first_tests::inverted_channel_coupling_does_not_panic -- --exact --nocapture
+
+Red before the fix:
+thread 'red_first_tests::inverted_channel_coupling_does_not_panic' panicked at crates/vynamp-decode-vorbis/src/lib.rs:235:26:
+index out of bounds: the len is 1 but the index is 1
+
+The test forces the valid mapping order `(magnitude, angle) = (1, 0)` through the decoder's production coupling loop. The minimal fix indexes each channel relative to the lower/upper split without subtracting `angle` from `magnitude`; it follows the Vorbis channel-pair order and does not add a silent guard.
+
+Green:
+1 passed, 12 filtered out.

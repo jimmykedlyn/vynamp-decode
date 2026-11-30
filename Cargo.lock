@@ -13,9 +13,11 @@ dependencies = [
  "vynamp-decode-mp3",
  "vynamp-decode-mp4",
  "vynamp-decode-mpa",
+ "vynamp-decode-ogg",
  "vynamp-decode-pcm",
  "vynamp-decode-riff",
  "vynamp-decode-testkit",
+ "vynamp-decode-vorbis",
 ]
 
 [[package]]
@@ -71,6 +73,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vynamp-decode-ogg"
+version = "0.0.0"
+dependencies = [
+ "vynamp-decode-core",
+]
+
+[[package]]
 name = "vynamp-decode-pcm"
 version = "0.0.0"
 dependencies = [
@@ -89,6 +98,13 @@ dependencies = [
 
 [[package]]
 name = "vynamp-decode-testkit"
+version = "0.0.0"
+dependencies = [
+ "vynamp-decode-core",
+]
+
+[[package]]
+name = "vynamp-decode-vorbis"
 version = "0.0.0"
 dependencies = [
  "vynamp-decode-core",

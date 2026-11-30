@@ -832,7 +832,8 @@ fn codec_lookup() {
     );
     assert_eq!(
         reg.containers().count(),
-        usize::from(cfg!(feature = "riff"))
+        usize::from(cfg!(feature = "ogg"))
+            + usize::from(cfg!(feature = "riff"))
             + usize::from(cfg!(feature = "aiff"))
             + usize::from(cfg!(feature = "flac"))
             + usize::from(cfg!(feature = "mpa"))
@@ -883,6 +884,9 @@ fn registry_enumerates_names_extensions_and_verification() {
         reg.codecs().map(|c| (c.name, c.verification)).collect();
 
     let mut want_containers: Vec<&str> = Vec::new();
+    if cfg!(feature = "ogg") {
+        want_containers.push("ogg");
+    }
     if cfg!(feature = "riff") {
         want_containers.push("riff");
     }
@@ -899,6 +903,9 @@ fn registry_enumerates_names_extensions_and_verification() {
         want_containers.push("mp4");
     }
     let mut want_codecs: Vec<&str> = Vec::new();
+    if cfg!(feature = "vorbis") {
+        want_codecs.push("vorbis");
+    }
     if cfg!(feature = "pcm") {
         want_codecs.push("pcm");
     }

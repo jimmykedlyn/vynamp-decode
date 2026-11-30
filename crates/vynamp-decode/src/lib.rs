@@ -10,6 +10,16 @@ mod reader;
 pub use reader::Reader;
 pub use vynamp_decode_core::*;
 
+/// Descriptor of the Ogg container.
+#[cfg(feature = "ogg")]
+pub static OGG: ContainerDescriptor = ContainerDescriptor {
+    name: "ogg",
+    extensions: &["ogg", "oga"],
+    probe: vynamp_decode_ogg::probe_ogg,
+    verification: Verification::Oracle,
+    open: |src, opts| Ok(Box::new(vynamp_decode_ogg::open_ogg(src, opts)?)),
+};
+
 /// Descriptor of the RIFF/WAVE, RF64, BW64 and Wave64 container.
 #[cfg(feature = "riff")]
 pub static RIFF: ContainerDescriptor = ContainerDescriptor {
@@ -49,6 +59,19 @@ pub static MPA: ContainerDescriptor = ContainerDescriptor {
     probe: vynamp_decode_mpa::probe_mpa,
     verification: Verification::Oracle,
     open: |src, opts| Ok(Box::new(vynamp_decode_mpa::open_mpa(src, opts)?)),
+};
+
+/// Descriptor of the Vorbis I codec.
+#[cfg(feature = "vorbis")]
+pub static VORBIS_CODEC: CodecDescriptor = CodecDescriptor {
+    name: "vorbis",
+    verification: Verification::Oracle,
+    supports: |id| matches!(id, CodecId::Vorbis),
+    make: |track, opts| {
+        Ok(Box::new(vynamp_decode_vorbis::VorbisDecoder::new(
+            track, opts,
+        )?))
+    },
 };
 
 /// Descriptor of the raw PCM codec.
@@ -128,6 +151,8 @@ pub static ALAC_CODEC: CodecDescriptor = CodecDescriptor {
 pub fn default_registry() -> Registry {
     #[allow(unused_mut)]
     let mut reg = Registry::new();
+    #[cfg(feature = "ogg")]
+    reg.add_container(&OGG);
     #[cfg(feature = "riff")]
     reg.add_container(&RIFF);
     #[cfg(feature = "aiff")]
@@ -138,6 +163,8 @@ pub fn default_registry() -> Registry {
     reg.add_container(&MPA);
     #[cfg(feature = "mp4")]
     reg.add_container(&MP4);
+    #[cfg(feature = "vorbis")]
+    reg.add_codec(&VORBIS_CODEC);
     #[cfg(feature = "pcm")]
     reg.add_codec(&PCM);
     #[cfg(feature = "flac")]

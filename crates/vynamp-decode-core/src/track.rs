@@ -18,6 +18,8 @@ pub enum CodecId {
     Mp3,
     /// Apple Lossless (ALAC); `Track::codec_private` holds the `ALACSpecificConfig`.
     Alac,
+    /// Vorbis I; `Track::codec_private` holds the three Vorbis headers.
+    Vorbis,
 }
 
 /// How reliable a track's `delay`, `padding` and `frames` are.
