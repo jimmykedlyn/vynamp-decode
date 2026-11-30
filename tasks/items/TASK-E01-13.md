@@ -27,7 +27,7 @@ Adapter Opus CELT-only fullband em Ogg.
 ## Boundary
 
 - **Não** cobre Opus SILK nem modo híbrido. Estes são `TASK-E01-14`, que depende desta TASK para compartilhar a infraestrutura de Opus, mas tem critério próprio (`DECODE-AC-57`).
-- **Não** define política de pre-skip, end trim ou output gain. Estes são `TASK-E17-02`; aqui o adapter só reporta o que o container declara e a contagem de frames é bruta (antes de pre-skip).
+- **Não** define política de output gain. O adapter deve manifestar os frames brutos declarados pelo contêiner, o `delay`/pre-skip e o `padding`/end trim, inclusive o eventual end trim inferido pelos spans do último pacote no EOS; `Track::frames` é bruto, antes do pre-skip, enquanto `Reader::frames()`, `position()` e `seek()` operam na timeline trimada. A política geral de trim é `TASK-E17-02`; aqui o critério prova a tradução da declaração do contêiner e do EOS para a API aprovada em `specs/decode.md` §3.3.
 - **Não** faz encoding nem prova a regra de não anunciá-lo. Essa regra é o `DECODE-REQ-59`, que `specs/formatos.md` §4 dá à `TASK-E01-07`; aqui o codec é registrado só para decode, e a prova fica com a dona.
 - **Não** implementa o demuxer Ogg. O demuxer é entregue por `TASK-E01-12` (Vorbis), de que esta TASK depende, e compartilhado; esta TASK só registra o codec Opus CELT.
 
@@ -42,7 +42,7 @@ Adapter Opus CELT-only fullband em Ogg.
 
 | ID | Given | When | Then |
 |---|---|---|---|
-| `TASK-E01-13-AC-1` | um Opus CELT-only fullband em Ogg em `tests/fixtures/modern/opus-celt/`, gerado pelo FFmpeg fixado (`-c:a libopus -application audio`), listado no `MANIFEST.txt` do diretório com sha256, taxa, canais e frames, mais o decode de referência produzido pelo mesmo FFmpeg | o arquivo é decodificado e o PCM é comparado contra o WAV de referência | SNR >= 90 dB contra a referência (tolerância explícita para lossy); `frames()` devolve a contagem bruta do manifesto (antes de pre-skip); seek para o frame da metade cai no slice esperado |
+| `TASK-E01-13-AC-1` | um Opus CELT-only fullband em Ogg em `tests/fixtures/modern/opus-celt/`, gerado pelo FFmpeg fixado (`-c:a libopus -application audio`), listado no `MANIFEST.txt` do diretório com sha256, taxa, canais, frames brutos, delay/pre-skip e eventual end trim inferido pelos spans do último pacote no EOS, mais o `ref.wav` de referência produzido pelo mesmo FFmpeg | o arquivo é decodificado até o EOS; o PCM emitido é comparado contra o PCM trimado de `ref.wav`; `Reader::seek` é chamado com o frame da metade da timeline trimada | SNR >= 90 dB contra o PCM trimado de `ref.wav` (tolerância explícita para lossy); `Track::frames` devolve os frames brutos declarados pelo contêiner, `Track::delay` devolve o pre-skip e `Track::padding` devolve o end trim, inclusive o eventual trim inferido pelos spans do último pacote no EOS; `Reader::frames()` e `position()` contam a timeline trimada (`frames - delay - padding`), e o seek público recebe o frame trimado da metade e cai no slice esperado |
 
 ## Verificação
 
