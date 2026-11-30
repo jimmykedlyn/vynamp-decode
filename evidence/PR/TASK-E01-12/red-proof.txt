@@ -143,3 +143,16 @@ left: ["ogg", "riff", "aiff", "flac", "mpa", "mp4"]
 right: ["riff", "aiff", "flac", "mpa", "mp4"]
 
 After adding feature-gated expected Ogg container and Vorbis codec entries and making the count feature-aware, both focused facade tests pass. No production code or unrelated facade expectation changed.
+
+Follow-up — inverse coupling index red/green (2026-11-30)
+
+$ cargo test --manifest-path D:/Projects/vynamp/libs/decode/.worktrees/claude/task-e01-12/Cargo.toml -p vynamp-decode-vorbis --lib --offline red_first_tests::inverted_channel_coupling_does_not_panic -- --exact --nocapture
+
+Red before the fix:
+thread 'red_first_tests::inverted_channel_coupling_does_not_panic' panicked at crates/vynamp-decode-vorbis/src/lib.rs:235:26:
+index out of bounds: the len is 1 but the index is 1
+
+The test forces the valid mapping order `(magnitude, angle) = (1, 0)` through the decoder's production coupling loop. The minimal fix indexes each channel relative to the lower/upper split without subtracting `angle` from `magnitude`; it follows the Vorbis channel-pair order and does not add a silent guard.
+
+Green:
+1 passed, 12 filtered out.

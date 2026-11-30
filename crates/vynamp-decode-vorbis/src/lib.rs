@@ -226,14 +226,12 @@ impl Decoder for VorbisDecoder {
             residue.decode(&mut bits, n / 2, &self.codebooks, &mut spectrum, &active)?;
         }
         for &(magnitude, angle) in &mapping.coupling {
-            let (magnitude_samples, angle_samples) = spectrum.split_at_mut(angle.max(magnitude));
             let (magnitude_samples, angle_samples) = if magnitude < angle {
-                (&mut magnitude_samples[magnitude], &mut angle_samples[0])
+                let (lower, upper) = spectrum.split_at_mut(angle);
+                (&mut lower[magnitude], &mut upper[0])
             } else {
-                (
-                    &mut angle_samples[0],
-                    &mut magnitude_samples[magnitude - angle],
-                )
+                let (lower, upper) = spectrum.split_at_mut(magnitude);
+                (&mut upper[0], &mut lower[angle])
             };
             for (magnitude_sample, angle_sample) in magnitude_samples
                 .iter_mut()
@@ -733,6 +731,29 @@ mod red_first_tests {
     }
 
     #[test]
+    fn inverted_channel_coupling_does_not_panic() {
+        let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
+        let packet = vynamp_decode_core::Packet {
+            track: 1,
+            data: first_audio_packet(),
+            frames: 128,
+            ..Default::default()
+        };
+        let mut bits = crate::bitreader::BitReader::new(&packet.data);
+        assert!(!bits.boolean().unwrap());
+        let mode_index = bits
+            .read(ilog_u32(decoder.modes.len().saturating_sub(1) as u32))
+            .unwrap() as usize;
+        let mapping_index = decoder.modes[mode_index].mapping;
+        decoder.mappings[mapping_index].coupling = vec![(1, 0)];
+        let mut output = vynamp_decode_core::AudioBuffer::new();
+
+        vynamp_decode_core::Decoder::decode(&mut decoder, &packet, &mut output)
+            .expect("valid inverted channel coupling must decode");
+        assert!(output.frames() > 0);
+    }
+
+    #[test]
     fn first_real_audio_packet_reports_pipeline_amplitude() {
         let mut decoder = VorbisDecoder::new(&fixture_track(), &Options::default()).unwrap();
         let packet = vynamp_decode_core::Packet {
@@ -798,14 +819,12 @@ mod red_first_tests {
         };
         let residue_peak = peak(&spectrum);
         for &(magnitude, angle) in &coupling {
-            let (magnitude_samples, angle_samples) = spectrum.split_at_mut(angle.max(magnitude));
             let (magnitude_samples, angle_samples) = if magnitude < angle {
-                (&mut magnitude_samples[magnitude], &mut angle_samples[0])
+                let (lower, upper) = spectrum.split_at_mut(angle);
+                (&mut lower[magnitude], &mut upper[0])
             } else {
-                (
-                    &mut angle_samples[0],
-                    &mut magnitude_samples[magnitude - angle],
-                )
+                let (lower, upper) = spectrum.split_at_mut(magnitude);
+                (&mut upper[0], &mut lower[angle])
             };
             for (magnitude_sample, angle_sample) in magnitude_samples.iter_mut().zip(angle_samples)
             {
