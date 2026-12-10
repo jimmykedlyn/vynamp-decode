@@ -3,11 +3,11 @@
 | Campo | Valor |
 |---|---|
 | Módulo | `vynamp-decode` |
-| Crate(s) | `vynamp-decode-riff`, `vynamp-decode-aiff`, `vynamp-decode-pcm`, `vynamp-decode-flac`, `vynamp-decode-mpa`, `vynamp-decode-mp3`, `vynamp-decode-mp4`, `vynamp-decode-alac` |
+| Crate(s) | `vynamp-decode-riff`, `vynamp-decode-aiff`, `vynamp-decode-pcm`, `vynamp-decode-flac`, `vynamp-decode-mpa`, `vynamp-decode-mp3`, `vynamp-decode-mp4`, `vynamp-decode-alac`, `vynamp-decode-ogg`, `vynamp-decode-vorbis`, `vynamp-decode-opus` |
 | Tipo | lib |
 | Versão da spec | 0.2.0 |
 | Data | 2026-11-11 |
-| Estado | **rascunho autorado, não aprovado** — §3 a §10 escritos a partir do código e dos testes existentes; a aprovação é do mantenedor, por `GOVERNANCE.md`. Únicas exceções: as linhas `DECODE-AC-53`, `DECODE-AC-54` e `DECODE-AC-55` de §5, aprovadas pelo mantenedor em PRs de spec de 2026-11-27 (notas ao fim da tabela de §5) |
+| Estado | **rascunho autorado, não aprovado** — §3 a §10 escritos a partir do código e dos testes existentes; a aprovação é do mantenedor, por `GOVERNANCE.md`. Únicas exceções: as linhas `DECODE-AC-53`, `DECODE-AC-54` e `DECODE-AC-55`, aprovadas em PRs de spec de 2026-11-27, e `DECODE-AC-56`, aprovado em 2026-11-30, além de `DECODE-AC-58/59`, aprovados nesta formalização por delegação explícita do mantenedor (notas ao fim da tabela de §5) |
 | Dono | mantenedor do `vynamp-decode` |
 | Depende de | `vynamp-decode-core` (contratos); `vynamp-dsp` (opcional, feature `resample`) |
 | É dependido por | engine; encode (para transcodificar sem segundo parser) |
@@ -45,7 +45,9 @@ uma sonda de bytes, um demuxer e uma função `open_*` que o registro usa.
 | `vynamp-decode-mpa` | `probe_mpa(&[u8]) -> u8` | `MpaDemuxer` (`vbr_info()`, `free_format_len()`, `first_frame_offset()`, `uses_cbr_index()`), `open_mpa` | — (o decoder vive em `-mp3`) | `parse_header([u8; 4]) -> Option<FrameHeader>`, `FrameHeader`, `MpegVersion`, `ChannelMode`, `parse_vbr`, `VbrInfo`, `VbrKind`, `LameInfo` |
 | `vynamp-decode-mp3` | — | — | `MpegDecoder::new(&Track, &Options)` (Layer I, II e III) | — |
 | `vynamp-decode-mp4` | `probe_mp4(&[u8]) -> u8` (box `ftyp` no início) | `Mp4Demuxer` (capítulos por `Demuxer::chapters`), `open_mp4(Box<dyn Source>, &Options)` | — (o decoder vive em `-alac`) | — |
-| `vynamp-decode-alac` | — | — | `AlacDecoder::new(&Track, &Options)` (16 e 24 bits, mono e estéreo; `codec_private` = `ALACSpecificConfig`) | — |
+| `vynamp-decode-ogg` | `probe_ogg(&[u8]) -> u8` | `OggDemuxer`, `open_ogg(Box<dyn Source>, &Options)` | `VorbisDecoder` em `vynamp-decode-vorbis` | Ogg/Vorbis implementado; Opus no mesmo demuxer é planejado pela E01-13/14 |
+| `vynamp-decode-vorbis` | — | — | `VorbisDecoder::new(&Track, &Options)` | — |
+| `vynamp-decode-opus` | planejado pela TASK-E01-13/14; o crate ainda não existe | — | decoder CELT (E01-13), SILK e híbrido (E01-14) | dependência nenhuma: Rust próprio |
 
 Contratos fixados por esta spec:
 
@@ -54,8 +56,9 @@ Contratos fixados por esta spec:
   extensão do arquivo.
 - **Pacote PCM.** RIFF e AIFF emitem pacotes de no máximo `PACKET_FRAMES` quadros;
   quadro parcial no fim do dado é descartado, não preenchido.
-- **Identidade de codec.** `CodecId` cobre hoje `Pcm`, `Flac`, `Mp1`, `Mp2`, `Mp3`, `Alac`. Um
-  codec novo entra como variante nova, com spec e teste no mesmo PR.
+- **Identidade de codec.** `CodecId` cobre hoje `Pcm`, `Flac`, `Mp1`, `Mp2`, `Mp3`, `Alac` e
+  `Vorbis`. Opus só entra como variante nova quando a E01-13 registrar sua implementação,
+  spec e testes no mesmo PR.
 - **Grau de verificação.** Cada formato declara `Verification` (`Conformance`,
   `Oracle` ou `Experimental`) no registro (`specs/registro-capacidades.md`).
 
@@ -82,15 +85,15 @@ Formatos implementados (provados por teste hoje):
 | DECODE-REQ-44 | Decodificar MP2 e MP3 dentro do critério ISO de precisão total | REQ-E01-04 | TASK-E01-04 | `mp2.rs::matches_ffmpeg_under_the_iso_full_accuracy_criterion`, `mp3.rs::matches_ffmpeg_under_the_iso_full_accuracy_criterion` |
 | DECODE-REQ-45 | Decodificar MP3 Layer III sem alocar por quadro | REQ-E01-04 | TASK-E01-04 | `mp3/alloc.rs::layer_three_decoding_does_not_allocate` |
 | DECODE-REQ-46-MP4 | Demuxer MP4, ALAC lossless em MP4 e leitura de capítulos de M4B | REQ-E01-11 | TASK-E01-11 | `mp4_alac.rs::alac_in_mp4_decodes_bit_exact_to_its_source` (`DECODE-AC-53`), `mp4_alac.rs::m4b_chapters_match_their_ffmetadata` (`DECODE-AC-54`); unitários em `vynamp-decode-mp4/tests/demux.rs` e `vynamp-decode-alac/tests/decode.rs` |
+| DECODE-REQ-46-VORBIS | Demuxer Ogg e Vorbis em Ogg | REQ-E01-12 | TASK-E01-12 | `ogg_vorbis.rs::vorbis_in_ogg_matches_the_ffmpeg_reference` (`DECODE-AC-55` aprovado) |
 
 Formatos planejados (sem teste; nenhum entra no registro antes do teste):
 
 | ID | Requisito | REQ de produto | TASK | Onde é provado |
 |---|---|---|---|---|
 | DECODE-REQ-46-AAC | AAC-LC em MP4 e ADTS; HE-AAC nunca anunciado como AAC-LC | REQ-E01-07 | TASK-E01-07 | planned, sem teste (`DECODE-AC-34`, `DECODE-AC-35` em `specs/decode.md`) |
-| DECODE-REQ-46-VORBIS | Demuxer Ogg e Vorbis em Ogg | REQ-E01-12 | TASK-E01-12 | planned, sem teste (`DECODE-AC-55`) |
-| DECODE-REQ-46-OPUS-CELT | Opus CELT-only fullband em Ogg, sobre o demuxer Ogg de `DECODE-REQ-46-VORBIS` | REQ-E01-13 | TASK-E01-13 | planned, sem teste (`DECODE-AC-56`) |
-| DECODE-REQ-46-OPUS-SILK | Opus SILK-only e híbrido (SILK+CELT) em Ogg, sobre o demuxer Ogg de `DECODE-REQ-46-VORBIS` | REQ-E01-14 | TASK-E01-14 | planned, sem teste (`DECODE-AC-57`) |
+| DECODE-REQ-46-OPUS-CELT | Opus CELT-only fullband em Ogg; a TASK-E01-13 estende o demuxer Ogg compartilhado e implementa decoder CELT próprio em Rust, sem crates/bibliotecas externas; perfil 48 kHz, mapping family 0, mono/estéreo, output_gain zero e TOC configs 28–31 em todos os packets | REQ-E01-13 | TASK-E01-13 | planned, sem teste (`DECODE-AC-56`, `DECODE-AC-58`, `DECODE-AC-59`) |
+| DECODE-REQ-46-OPUS-SILK | Opus SILK-only e híbrido (SILK+CELT) em Ogg, sobre o demuxer Ogg compartilhado | REQ-E01-14 | TASK-E01-14 | planned, sem teste (`DECODE-AC-57`) |
 | DECODE-REQ-47 | CAF, AU, G.711, ADPCM, FLAC em Ogg/MP4/Matroska, WavPack, APE, TTA, WMA, Musepack, WebM/Matroska; arquivos grandes | REQ-E01-08 | TASK-E01-08 | planned, sem teste |
 | DECODE-REQ-48 | Mapa de canais completo (`channel_mask`) e DSD convertido para PCM | REQ-E01-09 | TASK-E01-09 | planned, sem teste |
 | DECODE-REQ-49 | Módulos tracker, MIDI e codecs raros | REQ-E12-05 | TASK-E12-05 | planned, sem teste |
@@ -142,6 +145,8 @@ nome próprio e uma TASK dona. O ID sem sufixo não é mais usado.
 | DECODE-AC-55 | um Vorbis em Ogg em `tests/fixtures/modern/vorbis/`, gerado pelo FFmpeg fixado (`-c:a libvorbis`), listado no `MANIFEST.txt` do diretório com sha256, taxa, canais e frames, mais o decode de referência produzido pelo mesmo FFmpeg (`ffmpeg -i in.ogg -f wav ref.wav`) | o arquivo é decodificado e o PCM é comparado contra o WAV de referência | SNR >= 90 dB contra a referência (tolerância explícita para lossy); `frames()` devolve a contagem bruta do manifesto; seek para o frame da metade cai no slice esperado (TASK-E01-12-AC-1) | `ogg_vorbis.rs::vorbis_in_ogg_matches_the_ffmpeg_reference` |
 | DECODE-AC-56 | um Opus CELT-only fullband em Ogg em `tests/fixtures/modern/opus-celt/`, gerado pelo FFmpeg fixado (`-c:a libopus -application audio`), listado no `MANIFEST.txt` do diretório com sha256, taxa, canais, frames brutos, delay/pre-skip e eventual end trim inferido pelos spans do último pacote no EOS, mais o `ref.wav` de referência produzido pelo mesmo FFmpeg | o arquivo é decodificado até o EOS; o PCM emitido é comparado contra o PCM trimado de `ref.wav`; `Reader::seek` é chamado com o frame da metade da timeline trimada | SNR >= 90 dB contra o PCM trimado de `ref.wav` (tolerância explícita para lossy); `Track::frames` devolve os frames brutos declarados pelo contêiner, `Track::delay` devolve o pre-skip e `Track::padding` devolve o end trim, inclusive o eventual trim inferido pelos spans do último pacote no EOS; `Reader::frames()` e `position()` contam a timeline trimada (`frames - delay - padding`), e o seek público recebe o frame trimado da metade e cai no slice esperado (TASK-E01-13-AC-1) | `opus_celt.rs::opus_celt_matches_the_ffmpeg_reference` |
 | DECODE-AC-57 | um Opus SILK-only e um Opus híbrido em Ogg em `tests/fixtures/modern/opus-silk/`, gerados pelo FFmpeg fixado a partir da mesma origem mono de banda larga com semente fixa (`-f lavfi -i "anoisesrc=color=pink:amplitude=0.3:duration=5:sample_rate=48000:seed=42,volume='0.5+0.5*sin(2*PI*4*t)':eval=frame"`, ruído rosa de 5 s modulado em amplitude a 4 Hz; um tom puro não serve, porque o libopus troca para CELT) e com `-fflags +bitexact -serial_offset 0`, para que cada geração saia byte a byte igual: o SILK-only com `-ac 1 -ar 16000 -c:a libopus -application voip -b:a 16k`, o híbrido com `-ac 1 -c:a libopus -application voip -b:a 18k` (48 kHz fullband, bitrate baixo; 18k fica no meio da faixa de 14k a 22k em que todo pacote saiu híbrido na medição, e a 24k já apareceram pacotes CELT config 31 misturados); cada um listado no `MANIFEST.txt` do diretório com sha256, taxa, canais e frames, e com decode de referência do mesmo FFmpeg | o byte de TOC de cada pacote de áudio dos dois arquivos é lido do Ogg (RFC 6716 §3.1, os 5 bits altos dão o config), e depois cada arquivo é decodificado e o PCM é comparado contra o WAV de referência correspondente | todo pacote do arquivo SILK-only tem config de TOC entre 0 e 11 e todo pacote do arquivo híbrido tem config de TOC entre 12 e 15; SNR >= 80 dB contra a referência (tolerância explícita, menor que CELT pelo codec); `frames()` devolve a contagem bruta do manifesto; seek para o frame da metade cai no slice esperado (TASK-E01-14-AC-1) | `opus_silk_hybrid.rs::opus_silk_and_hybrid_match_the_ffmpeg_reference` |
+| `DECODE-AC-58` | um fluxo Opus/Ogg cuja primeira página a completar packet também é EOS (páginas anteriores podem carregar continuação sem completar packet), com GP respectivamente menor, igual e maior que a soma das durações dos packets completos nessa página; vetores válidos respeitam `GP >= pre-skip`, e no ramo `GP > D_first` respeitam também `GP > D_first + pre-skip` | o demuxer deriva origem, frames mantidos e padding | no ramo `<`, origem granule é zero e mantém exatamente GP samples; no ramo `==`, mantém todos os samples e padding zero; no ramo `>`, mesmo com páginas anteriores incompletas, trabalha para trás, usa `G_initial = GP - D_first`, mantém todos os samples e padding zero, e a posição PCM inicial `G_initial - pre-skip` é positiva conforme RFC 7845 §4.5; cada caso aplica a política explícita do projeto às regras RFC 7845 §§4.4–4.5 (a RFC não especifica ramo de igualdade em §4.5; manter todos decorre do cálculo §4.4); vetor do ramo `>` com posição PCM inicial não positiva falha com erro tipado, assim como entrada com `GP < pre-skip` | `ogg_opus.rs::single_eos_page_granule_position_cases` |
+| `DECODE-AC-59` | um fluxo Opus/Ogg com primeira página de áudio não-EOS onde `GP_first < D_first`, além de casos estruturais com serial de outro logical stream intercalada, CRC inválido, sequência quebrada, lacing/packet truncado, TOC malformado, e um stream CELT válido no início seguido por packet de perfil reconhecido porém incompatível | o demuxer e a decoder registry validam o logical stream selecionado antes de abrir/anunciar suporte ou emitir áudio | GP inicial inválido e framing ou packet malformado falham com erro `Invalid` sem emitir PCM; outra serial é ignorada; formato estruturalmente válido com configuração reconhecida fora do perfil CELT 48 kHz family 0 mono/estéreo `output_gain=0` com TOC 28–31 retorna `Unsupported` antes de PCM e não é anunciado como suporte Opus | `ogg_opus.rs::rejects_invalid_initial_granule_and_structure`, `opus_profile.rs::unsupported_profile_is_not_registered` |
 
 > **`DECODE-AC-53` a `-57` autorados em 2026-11-24, não aprovados** (exceto `-53`,
 > `-54` e `-55`, ver as notas seguintes). Vêm do fatiamento da
@@ -168,6 +173,8 @@ nome próprio e uma TASK dona. O ID sem sufixo não é mais usado.
 > desbloquear a `TASK-E01-13`. A aprovação vale exclusivamente pelo texto atual da linha
 > `DECODE-AC-56` da tabela acima e não alcança `DECODE-AC-55`, `DECODE-AC-57` nem
 > qualquer outra seção desta spec.
+>
+> **`DECODE-AC-58` e `DECODE-AC-59` aprovados nesta formalização pelo mantenedor em 2026-12-09,** por delegação explícita para decidir as questões técnicas pendentes da `TASK-E01-13`. A aprovação vale exclusivamente pelo texto atual dessas duas linhas da tabela acima. Não altera nem substitui `DECODE-AC-56`; `DECODE-AC-57` continua autorado e não aprovado. O restante desta spec continua rascunho.
 
 ### Critérios que esta spec **não** fixa
 
@@ -226,7 +233,7 @@ Depende de: `vynamp-dsp` (opcional, feature `resample`)
 
 | Limitação | Consequência | Quem cobre |
 |---|---|---|
-| Só PCM (WAV/RF64/Wave64/AIFF), FLAC nativo, MPEG Layer I/II/III e ALAC em MP4 estão implementados | AAC, Vorbis, Opus e todo o resto do catálogo de `reference/audio/02-formats.md` não tocam | TASK-E01-07 (AAC), E01-12 (Ogg/Vorbis), E01-13 e E01-14 (Opus), E01-08, E17-03..05, E17-13..17 |
+| Só PCM (WAV/RF64/Wave64/AIFF), FLAC nativo, MPEG Layer I/II/III, ALAC em MP4 e Vorbis em Ogg estão implementados | AAC, Opus e todo o resto do catálogo de `reference/audio/02-formats.md` não tocam | TASK-E01-07 (AAC), E01-13 e E01-14 (Opus), E01-08, E17-03..05, E17-13..17 |
 | MP4 só com ALAC | outra entrada de amostra (AAC `mp4a` incluso) é `Unsupported("mp4 codec")`; só a primeira trilha de áudio é exposta; `mdhd` com timescale diferente da taxa do ALAC é `Unsupported("mp4 timescale")` | TASK-E01-07 (AAC), TASK-E17-03 (seleção de faixa) |
 | Edit list do MP4 não é aplicada | `delay` e `padding` ficam 0; uma `elst` que não é identidade deixa `gapless` como `Unknown`, em vez de cortar o que o contêiner declara | sem TASK (fora do escopo da TASK-E01-11) |
 | Capítulo de M4B: `chpl` tem precedência sobre a trilha de texto | o FFmpeg (`-f ipod`) grava os dois, mas ancora em 0 o primeiro capítulo da trilha de texto (`tref/chap`); só o `udta/chpl` guarda o `START` declarado. A trilha de texto é usada só sem `chpl`. Capítulos são só leitura: sem escrita e sem seek por capítulo | por desenho (TASK-E01-11) |

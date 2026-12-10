@@ -9,7 +9,7 @@
 | ID | `TASK-E01-14` |
 | Módulo dono | `vynamp-decode` |
 | Repo | `jimmykedlyn/vynamp-decode` |
-| REQ coberto | `REQ-E01-14` (sub-requisito `DECODE-REQ-46-OPUS-SILK` em `specs/formatos.md` §4) |
+| REQ coberto | `REQ-E01-14` (`DECODE-REQ-46-OPUS-SILK` em `specs/formatos.md` §4) |
 | Critérios da spec | `specs/formatos.md` §5 — `DECODE-AC-57` (autorado, não aprovado) |
 | Fase | M2 |
 | Prioridade | P0 |
@@ -27,9 +27,9 @@ Adapter Opus SILK e modo híbrido em Ogg.
 ## Boundary
 
 - **Não** cobre Opus CELT-only fullband. Este é `TASK-E01-13`, de que esta TASK depende para compartilhar a infraestrutura de Opus.
-- **Não** define política de pre-skip, end trim ou output gain. Estes são `TASK-E17-02`; aqui o adapter só reporta o que o container declara e a contagem de frames é bruta (antes de pre-skip).
+- **Não** define política de pre-skip, end trim ou timeline Opus. A E01-13 fixa a semântica temporal comum e a política Opus/Ogg nas ADR-027/028 e specs integradas; E01-14 as consome para seu decoder SILK/híbrido. O tratamento de `output_gain` e o restante de seu escopo próprio permanecem conforme sua spec aprovada.
 - **Não** faz encoding nem prova a regra de não anunciá-lo. Essa regra é o `DECODE-REQ-59`, que `specs/formatos.md` §4 dá à `TASK-E01-07`; aqui o codec é registrado só para decode, e a prova fica com a dona.
-- **Não** implementa o demuxer Ogg. O demuxer é entregue por `TASK-E01-12` (Vorbis), de que esta TASK depende, e compartilhado; esta TASK só registra os modos SILK e híbrido do codec Opus.
+- **Não** implementa parser Ogg separado nem decoder CELT; consome o demuxer compartilhado e o contrato temporal entregues por E01-13, que esta TASK depende.
 
 ## Antes de começar
 
