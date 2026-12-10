@@ -65,7 +65,7 @@ trata as tags por conta própria. Nada pontuou: `Unsupported("container")`.
 
 | Item | Contrato |
 |---|---|
-| `default_registry() -> Registry` | registra os descritores habilitados por feature, nesta ordem: containers `riff`, `aiff`, `flac`, `mpa`, `mp4`; codecs `pcm`, `flac`, `mpeg-audio`, `mpeg-audio-layer1`, `alac` |
+| `default_registry() -> Registry` | registra os descritores habilitados por feature, nesta ordem: containers `ogg`, `riff`, `aiff`, `flac`, `mpa`, `mp4`; codecs `vorbis`, `pcm`, `flac`, `mpeg-audio`, `mpeg-audio-layer1`, `alac` |
 | `open(Box<dyn Source>, Options) -> Result<Reader>` | `Reader::open_with(&default_registry(), src, opts, None)` — sem dica de extensão |
 | `open_path(&Path, Options) -> Result<Reader>` | abre o arquivo e passa a extensão como `hint_ext` |
 | `Reader::open_with(&Registry, src, opts, hint_ext)` | probe → `open` do container → `codec_for(track.codec)`; sem codec: `Unsupported("codec")` |
@@ -79,13 +79,15 @@ Descritores embutidos e o nível que cada um declara:
 | `flac` | container | `flac` | flac, fla | `Conformance` | IETF flac-test-files |
 | `mpa` | container | `mpa` | mp3, mp2, mp1, mpa | `Oracle` | FFmpeg |
 | `mp4` | container | `mp4` | m4a, m4b, mp4 | `Oracle` | PCM de origem do FFmpeg (`mp4_alac.rs`) |
+| `ogg` | container | `ogg` | ogg, oga | `Oracle` | WAV de referência do FFmpeg (`ogg_vorbis.rs`) |
+| `vorbis` | codec | `vorbis` | `Vorbis` | `Oracle` | WAV de referência do FFmpeg (`ogg_vorbis.rs`) |
 | `pcm` | codec | `pcm` | `Pcm(_)` | `Oracle` | sem suíte oficial |
 | `flac` | codec | `flac` | `Flac` | `Conformance` | IETF flac-test-files |
 | `mpeg-audio` | codec | `mp3` | `Mp2`, `Mp3` | `Oracle` | FFmpeg mp2float/mp3float, critério ISO/IEC 11172-4; os streams ISO não são redistribuíveis |
 | `mpeg-audio-layer1` | codec | `mp3` | `Mp1` | `Experimental` | não há encoder Layer I no FFmpeg nem fixture real |
 | `alac` | codec | `alac` | `Alac` | `Oracle` | bit-exato contra o PCM que o FFmpeg codificou (`mp4_alac.rs`) |
 
-Features default: `riff`, `aiff`, `pcm`, `flac`, `mpa`, `mp3`, `mp4`, `alac`.
+Features default: `riff`, `aiff`, `pcm`, `flac`, `mpa`, `mp3`, `mp4`, `alac`, `ogg`, `vorbis`.
 
 ## 4. Requisitos
 
@@ -177,7 +179,7 @@ Depende de: `vynamp-dsp` (opcional, feature `resample`)
 
 | Limitação | Consequência | Quem cobre |
 |---|---|---|
-| O registro tem 5 containers e 5 codecs: RIFF/AIFF/FLAC/MPEG audio/MP4. | Os outros 60+ formatos do catálogo seguem `planned`; nenhum é anunciado. | `specs/formatos.md` §4 (`DECODE-REQ-46-AAC`, `-VORBIS`, `-OPUS-CELT`, `-OPUS-SILK`, `DECODE-REQ-47`, `-48`), `TASK-E01-07/12/13/14/08/09`, `TASK-E17-03/05` |
+| O registro tem 6 containers e 6 codecs: Ogg/RIFF/AIFF/FLAC/MPEG audio/MP4 e Vorbis/PCM/FLAC/MP2/MP3/MP1/ALAC. | Opus e os demais formatos do catálogo seguem `planned`; nenhum é anunciado antes de teste e registro de capacidade. | `specs/formatos.md` §4 (`DECODE-REQ-46-AAC`, `-OPUS-CELT`, `-OPUS-SILK`, `DECODE-REQ-47`, `-48`), `TASK-E01-07/13/14/08/09`, `TASK-E17-03/05` |
 | Não há capability de runtime por tuple, só `Verification` por descritor. | A UI só sabe "abre ou não abre", sem perfil, backend ou limites. | `DECODE-REQ-70`, `TASK-E17-01` (M3) |
 | Rejeição de probe não diz o motivo. | O usuário vê só "formato não suportado". | `DECODE-REQ-71` |
 | MPEG Layer I é `Experimental`. | Não pode ser vendido como suporte verificado. | `TASK-E17-17` (legados) |

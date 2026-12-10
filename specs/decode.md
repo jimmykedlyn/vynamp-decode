@@ -3,7 +3,7 @@
 | Campo | Valor |
 |---|---|
 | Módulo | `vynamp-decode` |
-| Crate(s) | 11: `vynamp-decode` (fachada), `vynamp-decode-core`, `-riff`, `-aiff`, `-pcm`, `-flac`, `-mpa`, `-mp3`, `-mp4`, `-alac` e `vynamp-decode-testkit` (só teste) |
+| Crate(s) | 13 presentes: `vynamp-decode` (fachada), `vynamp-decode-core`, `-riff`, `-aiff`, `-pcm`, `-flac`, `-mpa`, `-mp3`, `-mp4`, `-alac`, `-ogg`, `-vorbis` e `vynamp-decode-testkit` (só teste); `-opus` é planejado pela TASK-E01-13 e ainda não existe |
 | Tipo | lib |
 | Versão da spec | 0.4.0 |
 | Data | 2026-11-13 |
@@ -11,6 +11,14 @@
 | Dono | a definir |
 | Depende de | std; nenhuma dependência externa |
 | É dependido por | engine; encode (para transcodificar sem segundo parser) |
+
+> **Emenda proposta pelas ADRs-027/028 (2026-12-09; pendente de integração):** para a
+> E01-13, a API temporal abaixo será alterada antes do código: `Track::timeline_origin`,
+> `Packet::pts`, `SeekTo::frame`, `Demuxer::seek` e `Decoder::set_preroll` passam a usar
+> coordenadas absolutas `i64`; `frames`, `delay`, `padding` e `preroll` continuam durações
+> locais não assinadas. `Reader` conserva índices zero-based na timeline local trimada.
+> Até a integração das ADRs e desta spec revisada, a API existente na base não está
+> autorizada a mudar. A E01-13 não adicionará bibliotecas/crates externos.
 
 > **Esqueleto gerado pelo passo 37, preenchido em 2026-11-11.**
 > §1, §2 e §7 foram decididos em `01-arvore-final.md` §2 e valem como norma.
@@ -33,16 +41,23 @@ Transformar bytes de arquivo de midia em amostras PCM, com precisao de bit e dur
 |---|---|
 | std; `vynamp-dsp` opcional atras de feature | qualquer crate de dominio `vynamp-*`; qualquer tipo de dominio; escrever arquivo |
 
-Hoje o módulo usa **só `std`**: os nove crates não têm uma única dependência externa,
-nem o `vynamp-dsp` que o §2 permite. A feature `resample` prevista não existe — está
-declarada como lacuna em §10, não como contrato.
+Hoje o módulo usa **só `std`**: os treze crates presentes não têm dependências externas,
+nem o `vynamp-dsp` que o §2 permite. A E01-13 também está contratada sem dependências
+externas; a feature `resample` prevista não existe — está declarada como lacuna em §10,
+não como contrato.
 
 ## 3. API pública
 
 > Autorado em 2026-11-11 a partir de `crates/vynamp-decode/src/lib.rs` e
 > `crates/vynamp-decode-core/src/lib.rs`. **Não aprovado.**
+>
+> **Emenda temporal proposta pela ADR-028, pendente de integração:** coordenadas absolutas
+> (`Track::timeline_origin`, `Packet::pts`, seek do demuxer e limite de preroll) são `i64`;
+> durações e índices locais continuam não assinados. Esta seção registra o contrato planejado;
+> a API do código só muda depois de integrar a ADR e esta spec.
 
-Onze crates, mas **uma superfície pública só**: a fachada `vynamp-decode` reexporta
+Treze crates presentes após o fatiamento dos formatos modernos, mas **uma superfície pública só**:
+a fachada `vynamp-decode` reexporta
 todo o `vynamp-decode-core` (`pub use vynamp_decode_core::*`), e o consumidor nunca
 precisa nomear um crate interno. Nada além do que está aqui é contrato.
 
@@ -55,15 +70,17 @@ pub fn open_path(path: &Path, opts: Options) -> Result<Reader>;
 ```
 
 - **`default_registry()`** devolve um registro novo a cada chamada, contendo o que as
-  features ligaram. Por padrão, cinco containers e cinco codecs:
+  features ligaram. Por padrão, seis containers e seis codecs:
 
   | Tipo | Nome | Extensões | Verificação |
   |---|---|---|---|
+  | container | `ogg` | `.ogg .oga` | `Oracle` |
   | container | `riff` | `.wav .wave .w64 .rf64 .bw64` | `Oracle` |
   | container | `aiff` | `.aif .aiff .aifc` | `Oracle` |
   | container | `flac` | `.flac .fla` | `Conformance` |
   | container | `mpa` | `.mp3 .mp2 .mp1 .mpa` | `Oracle` |
   | container | `mp4` | `.m4a .m4b .mp4` | `Oracle` |
+  | codec | `vorbis` | — | `Oracle` |
   | codec | `pcm` | — | `Oracle` |
   | codec | `flac` | — | `Conformance` |
   | codec | `mpeg-audio` | — | `Oracle` |
@@ -71,7 +88,8 @@ pub fn open_path(path: &Path, opts: Options) -> Result<Reader>;
   | codec | `alac` | — | `Oracle` |
 
   A tabela não é documentação solta: `cargo run --example support_matrix` a imprime a
-  partir do registro em tempo de execução.
+  partir do registro em tempo de execução. Opus ainda não é registrado: a implementação
+  prevista pela E01-13 não existe e não pode ser anunciada antes de cumprir seus critérios.
 
 - **`open_path`** usa a extensão do arquivo como **dica** de desempate; `open` não tem
   dica. Em nenhum dos dois a extensão decide o formato — quem decide é o conteúdo.
@@ -125,15 +143,31 @@ containers sintéticos sem tocar no registro de produção.
 - **`read` devolve `Ok(true)` com pelo menos um frame, ou `Ok(false)` no fim**, e nesse
   caso deixa `out` vazio. Não há erro de fim de fluxo: o enum `Error` **não tem**
   variante de EOF, e isso é deliberado.
-- **`frames()` é o comprimento da timeline trimada**, não o declarado no arquivo:
-  declaração menos `delay` e `padding`, saturando em zero. `None` quando o container não
-  declara comprimento.
-- **`position()` é o índice do próximo frame na timeline trimada** — anda com `read` e
-  salta com `seek`.
-- **`seek(frame)` recebe frame da timeline trimada.** Internamente soma o `delay` da
-  faixa, pede ao demuxer e reaquece o decodificador com `set_preroll`; a posição final
-  segue **onde o demuxer pousou**, não onde foi pedido. Um seek além do fim pousa no
-  fim.
+- **`frames()` é o comprimento trimado declarado**, calculado como `frames - delay - padding`.
+  Se `padding > 0`, esse comprimento é exato: exige-se um `frames` conhecido e
+  `delay + padding <= frames`; packets e leitura são limitados ao fim declarado. Com
+  `padding == 0`, um `frames` conhecido é somente limite inferior conforme `DECODE-REQ-06`:
+  packets posteriores continuam válidos, `frames()` informa o limite inferior trimado e a
+  leitura segue até EOF, relatando clamp no modo resiliente quando o fluxo o excede. `None`
+  quando o container não declara comprimento. Em modo estrito, `frames()` continua sendo o
+  comprimento declarado; a spec não promete que seja o comprimento exato medido após EOF.
+- **`position()` é o índice do próximo frame que o `Reader` poderá emitir na timeline trimada.**
+  Anda com `read`; depois de `seek`, soma-se `SeekTo::frame` e `SeekTo::preroll` em coordenada
+  absoluta signed checked, converte-se para índice local bruto subtraindo `timeline_origin`,
+  limita-se por baixo a `delay` e então subtrai-se `delay`. Esse é o próximo PCM emitível,
+  não o início do packet pousado. `Demuxer::seek` pousa no packet anterior ou coincidente ao
+  alvo solicitado; `SeekTo::preroll` é a distância local desse packet ao alvo alcançável,
+  não garantia de que qualquer alvo seja alcançável. Para alvo dentro do fluxo, a fronteira
+  emitível corresponde ao alvo; se ultrapassar EOF, vale a posição final efetivamente
+  alcançada. Um seek além do fim só é limitado quando o comprimento é exato (`padding > 0`).
+- **`seek(frame)` recebe frame da timeline trimada.** Internamente calcula, com aritmética
+  checked, `Track::timeline_origin + Track::delay + frame`, pede ao demuxer essa coordenada
+  absoluta assinada e reaquece o decodificador com `set_preroll`. Durante leitura linear,
+  cada packet é mapeado de `packet.pts - timeline_origin` para a timeline local e recortado
+  pelo delay e, somente quando `padding > 0`, pelo fim exato `frames - padding`. Com fim exato,
+  um seek além do fim limita o alvo ao fim e `position()` reporta esse fim; sem padding, o
+  limite inferior declarado não restringe seek nem leitura. Overflow, trim inconsistente ou
+  coordenada não representável produz erro tipado, nunca saturação silenciosa.
 - **Eventos de diagnóstico:** `take_events` esvazia a fila; ela comporta 4 096 eventos e
   o excedente é contado em `events_dropped`, porque uma fila ilimitada num arquivo
   corrompido é um vetor de memória. `take_events` também zera o contador.
@@ -156,6 +190,7 @@ pub struct Track {
     pub sample_rate: u32,
     pub channels: u16,
     pub channel_mask: u32,
+    pub timeline_origin: i64,
     pub frames: Option<u64>,
     pub delay: u32,
     pub padding: u32,
@@ -164,10 +199,64 @@ pub struct Track {
 }
 ```
 
-`gapless: GaplessKind` diz **quanta confiança** merecem `delay`, `padding` e `frames`:
+`timeline_origin` é a coordenada absoluta assinada do primeiro frame local bruto da faixa;
+`frames`, `delay` e `padding` são contagens locais, não coordenadas. `gapless: GaplessKind`
+diz **quanta confiança** merecem `delay`, `padding` e `frames`:
 `Exact` (lossless, por construção), `FromMetadata` (veio do encoder) e `Unknown`. Quem
 vai além de simplesmente tocar — o engine, ao decidir se pode emendar faixas — consulta
-esse campo em vez de assumir que um número declarado é verdade.
+esses valores em vez de assumir que um número declarado é verdade.
+
+```rust
+pub struct Packet {
+    pub track: u32,
+    pub pts: i64,
+    pub frames: u32,
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
+```
+
+`Packet::pts` é a coordenada absoluta assinada do primeiro frame local do packet; o intervalo
+local é `[pts - Track::timeline_origin, pts - Track::timeline_origin + frames)`. A conversão
+e a soma são checked; exige-se início local não negativo e fim não anterior ao início. Se
+`Track::padding > 0`, exige-se `Track::frames = Some(_)` e o fim do packet não ultrapassa a
+duração local bruta declarada, que é exata nesse caso. Com `padding == 0`, `Track::frames` é limite
+inferior conforme `DECODE-REQ-06` e não rejeita packets posteriores. Overflow ou intervalo
+incoerente é erro tipado, nunca saturação.
+
+```rust
+pub struct SeekTo {
+    pub frame: i64,
+    pub preroll: u64,
+}
+
+pub trait Demuxer: Send {
+    fn tracks(&self) -> &[Track];
+    fn next_packet(&mut self, out: &mut Packet) -> Result<bool>;
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo>;
+    fn drain_events(&mut self, _out: &mut Vec<Event>) {}
+    fn take_events_dropped(&mut self) -> u64 { 0 }
+    fn chapters(&self) -> &[Chapter] { &[] }
+}
+
+pub trait Decoder: Send {
+    fn decode(&mut self, packet: &Packet, out: &mut AudioBuffer) -> Result<()>;
+    fn reset(&mut self);
+    fn set_preroll(&mut self, _until: i64) {}
+    fn drain_events(&mut self, _out: &mut Vec<Event>) {}
+}
+```
+
+`SeekTo::frame`, `Demuxer::seek` e `Decoder::set_preroll` usam coordenadas absolutas
+assinadas. `SeekTo::preroll` é uma duração local não assinada; `set_preroll(until)` é o limite
+absoluto assinado abaixo do qual o decoder aquece estado e descarta a saída. Os defaults
+preservam o comportamento existente: demuxers e decoders sem eventos não drenam nada,
+`take_events_dropped()` devolve zero, `chapters()` devolve uma fatia vazia e decoders que não
+precisam de preroll ignoram o limite. Formatos sem origem especial usam
+`Track::timeline_origin = 0`. `Source::seek(u64)` continua offset de bytes;
+`Chapter::start_frame` continua posição local não trimada; `Limits::max_frames: u64` limita
+uma duração local, nunca um PTS. Toda aritmética de conversão entre coordenadas e durações é
+checked.
 
 ### 3.5 `AudioBuffer` — planar, reaproveitado
 
@@ -203,8 +292,8 @@ decodificar de um cache, de um pipe com seek ou de memória sem que o módulo sa
 
 `Demuxer` e `Decoder` são públicos porque o registry é público: sem eles não se
 registra um formato novo. Mas **nenhum tipo de domínio do produto aparece aqui** — não
-há `SampleRate`, `MediaTime` nem `AudioBlock` do engine; o decode fala `u32`, `u64` e
-`f32`/`i32`.
+há `SampleRate`, `MediaTime` nem `AudioBlock` do engine; o decode usa inteiros primitivos
+assinados ou não assinados conforme a grandeza temporal, além de `f32`/`i32`.
 
 ## 4. Requisitos
 
@@ -396,9 +485,11 @@ o **único** crate do workspace com exceção ao `unsafe_code = "forbid"`.
 
 ## 9. Testes e fixtures
 
-**510 `#[test]` em nove crates, todos rodando sem rede, sem hardware e sem FFmpeg no
-PATH.** O FFmpeg é ferramenta de geração das fixtures, nunca dependência de execução: as
-referências estão commitadas ao lado dos arquivos.
+**605 testes passaram e 3 estão ignorados, em 13 crates do workspace** na última execução
+`cargo test --workspace --locked` desta formalização. A suíte roda sem rede, sem hardware
+e sem FFmpeg no PATH. O FFmpeg é ferramenta de geração das fixtures, nunca dependência de
+execução: as referências estão commitadas ao lado dos arquivos. O total é evidência desta
+execução, não contagem permanente da spec.
 
 ### Oráculos
 
@@ -449,7 +540,7 @@ Limitação declarada não reprova a entrega; limitação omitida reprova.
 
 | Limitação | Efeito | Quem cobre |
 |---|---|---|
-| **Cinco containers e cinco codecs.** RIFF/RF64/BW64/Wave64, AIFF/AIFC, FLAC, MPEG audio e MP4; PCM, FLAC, MP2/MP3/MP1 e ALAC | Nada de Ogg, Matroska, WMA, WavPack, APE, DSD, AAC. Um `.m4a` com AAC cai em `Unsupported("mp4 codec")` | TASK-E01-07 (AAC), E01-12 (Ogg/Vorbis), E01-13 e E01-14 (Opus), E01-08 (desktop e arquivos grandes), E01-09 (DSD), E17-02..17 (bindings) |
+| **Seis containers e seis codecs registrados:** Ogg, RIFF/RF64/BW64/Wave64, AIFF/AIFC, FLAC, MPEG audio e MP4; Vorbis, PCM, FLAC, MP2/MP3/MP1 e ALAC. | Ogg/Vorbis está implementado e registrado como `Oracle`; Opus ainda não existe nem é anunciado. Não há Matroska, WMA, WavPack, APE, DSD ou AAC. Um `.m4a` com AAC cai em `Unsupported("mp4 codec")`. | TASK-E01-07 (AAC), E01-13 e E01-14 (Opus), E01-08 (desktop e arquivos grandes), E01-09 (DSD), E17-02..17 (bindings) |
 | **Nenhuma feature `resample`.** O §2 permite `vynamp-dsp` atrás dela, e ela não existe | O decode nunca reamostra: o consumidor recebe a taxa do arquivo. Quem precisa converter chama o `vynamp-dsp` | TASK-E03-01, no engine |
 | **`Limits::max_depth` não é aplicado por nenhum demuxer** | Um container com aninhamento profundo não é recusado por profundidade; o limite existe no tipo e não protege nada | Reavaliado na `TASK-E01-04` (2026-11-13): RIFF, AIFF, FLAC e MPEG audio são containers planos — nenhum deles tem container dentro de container, então não há profundidade a limitar nesta TASK e nada foi implementado. A `TASK-E01-11` trouxe o MP4, que tem boxes aninhados, e também não aplica `max_depth`: o demuxer percorre só os caminhos fixos de `moov` e limita tamanho de box e contagem de amostras. A limitação continua aberta, e o dono passa a ser `TASK-E17-03` (bindings de container) |
 | **Nenhum perfil no descritor.** `ContainerDescriptor` e `CodecDescriptor` têm `name`, `extensions` e `verification`; não têm `profiles`, nem lista de sample rates, nem limites | Quem enumera o registro sabe **o que abre**, não **em que perfil**: um decoder que aceita MP3 não anuncia "MPEG-1 Layer III 44,1 kHz estéreo até 320 kbps". A enumeração de `DECODE-AC-33` sai com nome, extensões e nível de verificação — não com perfis | `DECODE-REQ-70` / `TASK-E17-01`, que é a dona da capability por tuple. O `acceptance` do `REQ-E01-04` no umbrella dizia "decoder lista perfis reais": esse texto foi corrigido em 2026-11-13 para o que o registro entrega, porque perfil é tuple de runtime e não cabe no descritor. Consultar `config/format-catalog.json` em execução está proibido por `specs/registro-capacidades.md` |
