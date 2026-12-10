@@ -29,7 +29,7 @@ Adapter Opus SILK e modo híbrido em Ogg.
 - **Não** cobre Opus CELT-only fullband. Este é `TASK-E01-13`, de que esta TASK depende para compartilhar a infraestrutura de Opus.
 - **Não** define política de pre-skip, end trim ou timeline Opus. A E01-13 fixa a semântica temporal comum e a política Opus/Ogg nas ADR-027/028 e specs integradas; E01-14 as consome para seu decoder SILK/híbrido. O tratamento de `output_gain` e o restante de seu escopo próprio permanecem conforme sua spec aprovada.
 - **Não** faz encoding nem prova a regra de não anunciá-lo. Essa regra é o `DECODE-REQ-59`, que `specs/formatos.md` §4 dá à `TASK-E01-07`; aqui o codec é registrado só para decode, e a prova fica com a dona.
-- **Não** implementa parser Ogg separado nem decoder CELT; consome o demuxer compartilhado e o contrato temporal entregues por E01-13, que esta TASK depende.
+- **Não** implementa parser Ogg separado nem decoder CELT; consome o demuxer compartilhado e o contrato temporal entregues por TASK-E01-13, que esta TASK depende.
 
 ## Antes de começar
 
