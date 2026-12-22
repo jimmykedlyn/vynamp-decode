@@ -47,7 +47,7 @@ uma sonda de bytes, um demuxer e uma função `open_*` que o registro usa.
 | `vynamp-decode-mp4` | `probe_mp4(&[u8]) -> u8` (box `ftyp` no início) | `Mp4Demuxer` (capítulos por `Demuxer::chapters`), `open_mp4(Box<dyn Source>, &Options)` | — (o decoder vive em `-alac`) | — |
 | `vynamp-decode-ogg` | `probe_ogg(&[u8]) -> u8` | `OggDemuxer`, `open_ogg(Box<dyn Source>, &Options)` | `VorbisDecoder` em `vynamp-decode-vorbis` | Ogg/Vorbis implementado; Opus no mesmo demuxer é planejado pela E01-13/14 |
 | `vynamp-decode-vorbis` | — | — | `VorbisDecoder::new(&Track, &Options)` | — |
-| `vynamp-decode-opus` | planejado pela TASK-E01-13/14; o crate ainda não existe | — | decoder CELT (E01-13), SILK e híbrido (E01-14) | dependência nenhuma: Rust próprio |
+| `vynamp-decode-opus` | planejado pela TASK-E01-13/14; o crate ainda não existe | — | adapter sobre o decoder Opus do crate `symphonia` (E01-13), SILK e híbrido (E01-14) | dependência: `symphonia` (pure-Rust, MIT), conforme a ADR-029; tipo dos crates do symphonia isolados no crate |
 
 Contratos fixados por esta spec:
 
@@ -92,8 +92,8 @@ Formatos planejados (sem teste; nenhum entra no registro antes do teste):
 | ID | Requisito | REQ de produto | TASK | Onde é provado |
 |---|---|---|---|---|
 | DECODE-REQ-46-AAC | AAC-LC em MP4 e ADTS; HE-AAC nunca anunciado como AAC-LC | REQ-E01-07 | TASK-E01-07 | planned, sem teste (`DECODE-AC-34`, `DECODE-AC-35` em `specs/decode.md`) |
-| DECODE-REQ-46-OPUS-CELT | Opus CELT-only fullband em Ogg; a TASK-E01-13 estende o demuxer Ogg compartilhado e implementa decoder CELT próprio em Rust, sem crates/bibliotecas externas; perfil 48 kHz, mapping family 0, mono/estéreo, output_gain zero e TOC configs 28–31 em todos os packets | REQ-E01-13 | TASK-E01-13 | planned, sem teste (`DECODE-AC-56`, `DECODE-AC-58`, `DECODE-AC-59`) |
-| DECODE-REQ-46-OPUS-SILK | Opus SILK-only e híbrido (SILK+CELT) em Ogg, sobre o demuxer Ogg compartilhado | REQ-E01-14 | TASK-E01-14 | planned, sem teste (`DECODE-AC-57`) |
+| DECODE-REQ-46-OPUS-CELT | Opus CELT-only fullband em Ogg; a TASK-E01-13 estende o demuxer Ogg compartilhado e implementa o decoder Opus como adapter sobre o crate `symphonia` (pure-Rust, MIT), conforme a [ADR-029](../../adr/ADR-029-opus-via-symphonia.md) do umbrella; perfil 48 kHz, mapping family 0, mono/estéreo, output_gain zero e TOC configs 28–31 em todos os packets | REQ-E01-13 | TASK-E01-13 | planned, sem teste (`DECODE-AC-56`, `DECODE-AC-58`, `DECODE-AC-59`) |
+| DECODE-REQ-46-OPUS-SILK | Opus SILK-only e híbrido (SILK+CELT) em Ogg, cobertos pelo decoder do `symphonia` no mesmo adapter, sobre o demuxer Ogg compartilhado | REQ-E01-14 | TASK-E01-14 | planned, sem teste (`DECODE-AC-57`) |
 | DECODE-REQ-47 | CAF, AU, G.711, ADPCM, FLAC em Ogg/MP4/Matroska, WavPack, APE, TTA, WMA, Musepack, WebM/Matroska; arquivos grandes | REQ-E01-08 | TASK-E01-08 | planned, sem teste |
 | DECODE-REQ-48 | Mapa de canais completo (`channel_mask`) e DSD convertido para PCM | REQ-E01-09 | TASK-E01-09 | planned, sem teste |
 | DECODE-REQ-49 | Módulos tracker, MIDI e codecs raros | REQ-E12-05 | TASK-E12-05 | planned, sem teste |
@@ -175,6 +175,8 @@ nome próprio e uma TASK dona. O ID sem sufixo não é mais usado.
 > qualquer outra seção desta spec.
 >
 > **`DECODE-AC-58` e `DECODE-AC-59` aprovados nesta formalização pelo mantenedor em 2026-12-09,** por delegação explícita para decidir as questões técnicas pendentes da `TASK-E01-13`. A aprovação vale exclusivamente pelo texto atual dessas duas linhas da tabela acima. Não altera nem substitui `DECODE-AC-56`; `DECODE-AC-57` continua autorado e não aprovado. O restante desta spec continua rascunho.
+
+> **Emenda aceita em 2026-12-22 (ADR-029 do umbrella):** o decoder Opus da E01-13 passa a ser um adapter sobre o crate `symphonia` (pure-Rust, MIT) sobre o demuxer Ogg compartilhado, em vez do decoder CELT próprio sem dependências externas. O item 4 da ADR-027 fica revogado exclusivamente nesse ponto. O parser estrutural Ogg continua único e compartilhado (Vorbis e Opus); a diferença de stack entre os dois codecs — decoder Vorbis próprio, decoder Opus via symphonia — é dívida registrada na ADR-029, revisável por ADR nova, nunca por código. A aprovação de `DECODE-AC-56` vale pelo texto da linha, agora medido contra a saída do adapter symphonia; nenhum critério é reduzido. Os tipos públicos do symphonia ficam isolados dentro do crate.
 
 ### Critérios que esta spec **não** fixa
 

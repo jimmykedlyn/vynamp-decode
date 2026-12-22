@@ -18,7 +18,9 @@
 > coordenadas absolutas `i64`; `frames`, `delay`, `padding` e `preroll` continuam durações
 > locais não assinadas. `Reader` conserva índices zero-based na timeline local trimada.
 > Até a integração das ADRs e desta spec revisada, a API existente na base não está
-> autorizada a mudar. A E01-13 não adicionará bibliotecas/crates externos.
+> autorizada a mudar. **Emenda de 2026-12-22 (ADR-029 do umbrella):** revogada a
+> cláusula de nenhuma dependência externa da E01-13 — o crate `symphonia` (pure-Rust,
+> MIT) entra como dependência do `vynamp-decode-opus`, delimitado ao decoder Opus.
 
 > **Esqueleto gerado pelo passo 37, preenchido em 2026-11-11.**
 > §1, §2 e §7 foram decididos em `01-arvore-final.md` §2 e valem como norma.
@@ -42,8 +44,10 @@ Transformar bytes de arquivo de midia em amostras PCM, com precisao de bit e dur
 | std; `vynamp-dsp` opcional atras de feature | qualquer crate de dominio `vynamp-*`; qualquer tipo de dominio; escrever arquivo |
 
 Hoje o módulo usa **só `std`**: os treze crates presentes não têm dependências externas,
-nem o `vynamp-dsp` que o §2 permite. A E01-13 também está contratada sem dependências
-externas; a feature `resample` prevista não existe — está declarada como lacuna em §10,
+nem o `vynamp-dsp` que o §2 permite. **Emenda de 2026-12-22 (ADR-029 do umbrella):** a
+E01-13 passa a trazer a única exceção — o crate `symphonia` (pure-Rust, MIT), delimitado
+ao decoder Opus no crate `vynamp-decode-opus`; seus tipos ficam isolados e não vazam na
+API pública. A feature `resample` prevista não existe — está declarada como lacuna em §10,
 não como contrato.
 
 ## 3. API pública
@@ -475,7 +479,7 @@ metadata, CUE e capas (C12: a spec anunciou, o crate nao existe — fica registr
 
 ## 8. Dependências
 
-Depende de: std; nenhuma dependência externa
+Depende de: std; nenhuma dependência externa, com a única exceção da E01-13 — o crate `symphonia` (pure-Rust, MIT), delimitado ao decoder Opus em `vynamp-decode-opus` (ADR-029 do umbrella, emenda de 2026-12-22); seus tipos ficam isolados e não atravessam a API pública
 
 É dependido por: engine; encode (para transcodificar sem segundo parser)
 
@@ -540,7 +544,7 @@ Limitação declarada não reprova a entrega; limitação omitida reprova.
 
 | Limitação | Efeito | Quem cobre |
 |---|---|---|
-| **Seis containers e seis codecs registrados:** Ogg, RIFF/RF64/BW64/Wave64, AIFF/AIFC, FLAC, MPEG audio e MP4; Vorbis, PCM, FLAC, MP2/MP3/MP1 e ALAC. | Ogg/Vorbis está implementado e registrado como `Oracle`; Opus ainda não existe nem é anunciado. Não há Matroska, WMA, WavPack, APE, DSD ou AAC. Um `.m4a` com AAC cai em `Unsupported("mp4 codec")`. | TASK-E01-07 (AAC), E01-13 e E01-14 (Opus), E01-08 (desktop e arquivos grandes), E01-09 (DSD), E17-02..17 (bindings) |
+| **Seis containers e seis codecs registrados:** Ogg, RIFF/RF64/BW64/Wave64, AIFF/AIFC, FLAC, MPEG audio e MP4; Vorbis, PCM, FLAC, MP2/MP3/MP1 e ALAC. | Ogg/Vorbis está implementado e registrado como `Oracle`; Opus ainda não existe nem é anunciado. Não há Matroska, WMA, WavPack, APE, DSD ou AAC. Um `.m4a` com AAC cai em `Unsupported("mp4 codec")`. A implementação do Opus pela E01-13 é um adapter sobre o crate `symphonia` (pure-Rust, MIT), única dependência externa do módulo (ADR-029 do umbrella, emenda de 2026-12-22) | TASK-E01-07 (AAC), E01-13 e E01-14 (Opus), E01-08 (desktop e arquivos grandes), E01-09 (DSD), E17-02..17 (bindings) |
 | **Nenhuma feature `resample`.** O §2 permite `vynamp-dsp` atrás dela, e ela não existe | O decode nunca reamostra: o consumidor recebe a taxa do arquivo. Quem precisa converter chama o `vynamp-dsp` | TASK-E03-01, no engine |
 | **`Limits::max_depth` não é aplicado por nenhum demuxer** | Um container com aninhamento profundo não é recusado por profundidade; o limite existe no tipo e não protege nada | Reavaliado na `TASK-E01-04` (2026-11-13): RIFF, AIFF, FLAC e MPEG audio são containers planos — nenhum deles tem container dentro de container, então não há profundidade a limitar nesta TASK e nada foi implementado. A `TASK-E01-11` trouxe o MP4, que tem boxes aninhados, e também não aplica `max_depth`: o demuxer percorre só os caminhos fixos de `moov` e limita tamanho de box e contagem de amostras. A limitação continua aberta, e o dono passa a ser `TASK-E17-03` (bindings de container) |
 | **Nenhum perfil no descritor.** `ContainerDescriptor` e `CodecDescriptor` têm `name`, `extensions` e `verification`; não têm `profiles`, nem lista de sample rates, nem limites | Quem enumera o registro sabe **o que abre**, não **em que perfil**: um decoder que aceita MP3 não anuncia "MPEG-1 Layer III 44,1 kHz estéreo até 320 kbps". A enumeração de `DECODE-AC-33` sai com nome, extensões e nível de verificação — não com perfis | `DECODE-REQ-70` / `TASK-E17-01`, que é a dona da capability por tuple. O `acceptance` do `REQ-E01-04` no umbrella dizia "decoder lista perfis reais": esse texto foi corrigido em 2026-11-13 para o que o registro entrega, porque perfil é tuple de runtime e não cabe no descritor. Consultar `config/format-catalog.json` em execução está proibido por `specs/registro-capacidades.md` |
