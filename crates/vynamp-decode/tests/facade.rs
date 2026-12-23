@@ -920,6 +920,9 @@ fn registry_enumerates_names_extensions_and_verification() {
     if cfg!(feature = "alac") {
         want_codecs.push("alac");
     }
+    if cfg!(feature = "opus") {
+        want_codecs.push("opus");
+    }
 
     assert_eq!(
         containers.iter().map(|c| c.0).collect::<Vec<_>>(),

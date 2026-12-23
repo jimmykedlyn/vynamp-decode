@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Dependency-free audio decoding: containers, codecs and a gapless-aware Reader"
 
 [features]
-default = ["riff", "aiff", "pcm", "flac", "mpa", "mp3", "mp4", "alac", "ogg", "vorbis"]
+default = ["riff", "aiff", "pcm", "flac", "mpa", "mp3", "mp4", "alac", "ogg", "vorbis", "opus"]
 riff = ["dep:vynamp-decode-riff"]
 aiff = ["dep:vynamp-decode-aiff"]
 pcm = ["dep:vynamp-decode-pcm"]
@@ -19,6 +19,7 @@ mp4 = ["dep:vynamp-decode-mp4"]
 alac = ["dep:vynamp-decode-alac"]
 ogg = ["dep:vynamp-decode-ogg"]
 vorbis = ["dep:vynamp-decode-vorbis"]
+opus = ["dep:vynamp-decode-opus"]
 
 [dependencies]
 vynamp-decode-core = { path = "../vynamp-decode-core" }
@@ -32,6 +33,7 @@ vynamp-decode-mp4 = { path = "../vynamp-decode-mp4", optional = true }
 vynamp-decode-alac = { path = "../vynamp-decode-alac", optional = true }
 vynamp-decode-ogg = { path = "../vynamp-decode-ogg", optional = true }
 vynamp-decode-vorbis = { path = "../vynamp-decode-vorbis", optional = true }
+vynamp-decode-opus = { path = "../vynamp-decode-opus", optional = true }
 
 [dev-dependencies]
 vynamp-decode-testkit = { path = "../vynamp-decode-testkit" }

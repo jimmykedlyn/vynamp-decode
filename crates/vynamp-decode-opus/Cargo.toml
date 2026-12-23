@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Opus decoder for vynamp-decode, as an adapter over the symphonia crate"
 
 [dependencies]
+symphonia-core = "0.6.1"
+symphonia-opus = "0.1.3"
 vynamp-decode-core = { path = "../vynamp-decode-core" }
 
 [lints]
