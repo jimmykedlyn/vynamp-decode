@@ -22,8 +22,15 @@ use vynamp_decode_core::{AudioBuffer, Decoder, Error, Options, Packet, Result, T
 /// `symphonia-opus` applies `output_gain` automatically, so the adapter requires `output_gain
 /// = 0` in the profile: any non-zero gain would be applied twice if the adapter also applied it,
 /// and the contract fixes gain at unity.
+/// Opus decoder adapter over `symphonia-opus`.
+///
+/// `channels` é o número de canais do `track` (fonte da verdade para o plano de saída),
+/// e não o do buffer de saída do symphonia: o adapter nunca preenche silêncio nem pula
+/// canais; se o buffer do symphonia tiver menos canais que o track, `plane(c)` é `None`
+/// e o adapter devolve `Error::Invalid`.
 pub struct OpusDecoder {
     inner: SymphoniaOpusDecoder,
+    channels: u16,
 }
 
 impl OpusDecoder {
@@ -47,7 +54,10 @@ impl OpusDecoder {
                 offset: 0,
             });
         }
-        Ok(Self { inner: decoder })
+        Ok(Self {
+            inner: decoder,
+            channels: track.channels,
+        })
     }
 }
 
@@ -69,10 +79,10 @@ impl Decoder for OpusDecoder {
         match ref_buf {
             symphonia_core::audio::GenericAudioBufferRef::F32(buf) => {
                 let frames = buf.frames();
-                let channels = buf.spec().channels().count() as u16;
-                out.reset(vynamp_decode_core::SampleFormat::F32, channels, frames)
+                let channels = usize::from(self.channels);
+                out.reset(vynamp_decode_core::SampleFormat::F32, self.channels, frames)
                     .map_err(|_| Error::Limit(vynamp_decode_core::LimitKind::Frames))?;
-                for c in 0..usize::from(channels) {
+                for c in 0..channels {
                     let plane = buf.plane(c).ok_or(Error::Invalid {
                         what: "opus plane",
                         offset: packet.offset,

@@ -43,6 +43,16 @@ FAILS: channel 1 SNR 76.95 dB < 90 dB (channel 0 = 92.06 dB). Track metadata,
 raw/delay/padding/trimmed timeline, seek, probe rejection all match the
 fixture; only the SNR gate is missed.
 
+Causa-raiz do canal 1 (aplicada e confirmada): o `out` do `decode` era preparado com os
+canais do buffer de saída do symphonia (`buf.spec().channels().count()`) em vez dos canais
+do `track`. Em estéreo, quando o buffer do symphonia reporta menos canais que o track, o
+canal 1 ficava silencioso (`plane_f32_mut(1)` = `None`). Fix em
+`crates/vynamp-decode-opus/src/lib.rs`: `OpusDecoder` guarda `channels: u16` do `track` em
+`new()` e `decode` prepara `out` com `self.channels` (canais do track) e itera
+`for c in 0..usize::from(self.channels)`; se `buf.plane(c)` for `None` (buffer do symphonia
+com menos canais que o track), devolve `Error::Invalid`. Nunca preenche silêncio nem pula
+canais. Após o fix o canal 1 produz sinal, mas o SNR permanece em 76.95 dB.
+
 Blocker (ADR-029 §5): `symphonia-opus` 0.1.3 cannot reach the required
 SNR >= 90 dB against the FFmpeg-fixed libopus reference for this fixture
 (channel 1 = 76.95 dB), so DECODE-AC-56 is not met and the task does not
