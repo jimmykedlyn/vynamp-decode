@@ -626,6 +626,7 @@ mod red_first_tests {
             sample_rate: 48_000,
             channels: 2,
             channel_mask: 0,
+            timeline_origin: 0,
             frames: Some(48_000),
             delay: 0,
             padding: 0,

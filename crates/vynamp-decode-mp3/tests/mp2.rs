@@ -93,7 +93,7 @@ fn decode_fixture(fx: &Fx) -> Vec<Vec<f32>> {
     let mut out = AudioBuffer::new();
     for (n, (offset, frame)) in split_frames(&data).into_iter().enumerate() {
         let mut p = packet(frame, offset);
-        p.pts = (n * 1152) as u64;
+        p.pts = n as i64 * 1152;
         d.decode(&p, &mut out).unwrap();
         assert_eq!(out.frames(), 1152);
         for (c, plane) in planes.iter_mut().enumerate() {

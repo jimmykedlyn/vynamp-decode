@@ -74,6 +74,20 @@ pub static VORBIS_CODEC: CodecDescriptor = CodecDescriptor {
     },
 };
 
+/// Descriptor of the Opus codec.
+///
+/// `symphonia-opus` (MPL-2.0) is an exception to ADR-011, delimited to the Opus decoder
+/// by ADR-029. The supported profile is 48 kHz, mapping family 0, mono/stereo,
+/// `output_gain = 0`, TOC configs 28–31; anything outside it is `Unsupported` before PCM
+/// is emitted (DECODE-AC-59).
+#[cfg(feature = "opus")]
+pub static OPUS_CODEC: CodecDescriptor = CodecDescriptor {
+    name: "opus",
+    verification: Verification::Oracle,
+    supports: |id| matches!(id, CodecId::Opus),
+    make: |track, opts| Ok(Box::new(vynamp_decode_opus::OpusDecoder::new(track, opts)?)),
+};
+
 /// Descriptor of the raw PCM codec.
 #[cfg(feature = "pcm")]
 pub static PCM: CodecDescriptor = CodecDescriptor {
@@ -175,6 +189,8 @@ pub fn default_registry() -> Registry {
     reg.add_codec(&MPEG_AUDIO_LAYER1_CODEC);
     #[cfg(feature = "alac")]
     reg.add_codec(&ALAC_CODEC);
+    #[cfg(feature = "opus")]
+    reg.add_codec(&OPUS_CODEC);
     reg
 }
 

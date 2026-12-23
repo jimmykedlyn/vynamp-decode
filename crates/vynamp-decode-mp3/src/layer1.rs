@@ -147,7 +147,7 @@ mod tests {
         MpegDecoder::new(&track(CodecId::Mp1, rate, channels), &Options::default()).unwrap()
     }
 
-    fn decode(d: &mut MpegDecoder, frame: Vec<u8>, pts: u64) -> AudioBuffer {
+    fn decode(d: &mut MpegDecoder, frame: Vec<u8>, pts: i64) -> AudioBuffer {
         let mut out = AudioBuffer::new();
         let packet = Packet {
             pts,
@@ -167,7 +167,7 @@ mod tests {
         let mut worst = 0.0f64;
         let mut peak = 0.0f64;
         for (n, spec) in specs.iter().enumerate() {
-            let out = decode(&mut d, spec.build(), (n * 384) as u64);
+            let out = decode(&mut d, spec.build(), n as i64 * 384);
             let sb = l1_subbands(spec);
             for ch in 0..nch {
                 let got = out.plane_f32(ch).unwrap();
@@ -281,7 +281,7 @@ mod tests {
         let mut d = decoder(1, 32000);
         let mut decoded = Vec::new();
         for (n, f) in frames.into_iter().enumerate() {
-            let out = decode(&mut d, f, (n * 384) as u64);
+            let out = decode(&mut d, f, n as i64 * 384);
             decoded.extend_from_slice(out.plane_f32(0).unwrap());
         }
         assert_eq!(decoded.len(), total);

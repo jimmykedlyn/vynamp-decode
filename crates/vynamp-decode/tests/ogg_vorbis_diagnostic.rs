@@ -37,7 +37,7 @@ fn read_channel(reader: &mut vynamp_decode::Reader) -> Vec<f32> {
     samples
 }
 
-fn packet_timeline() -> Vec<(u64, u32, u64)> {
+fn packet_timeline() -> Vec<(i64, u32, u64)> {
     let data = std::fs::read(fixture_dir().join("in.ogg")).unwrap();
     let options = Options::default();
     let registry = default_registry();
@@ -63,7 +63,9 @@ fn vorbis_diagnostic_reports_seek_landing_and_first_deviation() {
     let timeline = packet_timeline();
     let landing_index = timeline
         .iter()
-        .position(|&(pts, frames, _)| pts.saturating_add(u64::from(frames)) > target)
+        .position(|&(pts, frames, _)| {
+            pts.saturating_add(i64::from(frames)) > i64::try_from(target).unwrap_or(i64::MAX)
+        })
         .unwrap();
     let landing = timeline[landing_index];
     let previous = landing_index.checked_sub(1).map(|index| timeline[index]);

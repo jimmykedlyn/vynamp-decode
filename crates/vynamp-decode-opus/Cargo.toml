@@ -1,0 +1,16 @@
+[package]
+name = "vynamp-decode-opus"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Opus decoder for vynamp-decode, as an adapter over the symphonia crate"
+
+[dependencies]
+symphonia-core = "0.6.1"
+symphonia-opus = { git = "https://github.com/jimmykedlyn/symphonia-opus.git", branch = "main" }
+vynamp-decode-core = { path = "../vynamp-decode-core" }
+
+[lints]
+workspace = true

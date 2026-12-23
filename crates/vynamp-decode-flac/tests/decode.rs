@@ -72,6 +72,7 @@ fn track(channels: u8, bps: u8) -> Track {
         sample_rate: 44_100,
         channels: u16::from(channels),
         channel_mask: 0,
+        timeline_origin: 0,
         frames: None,
         delay: 0,
         padding: 0,

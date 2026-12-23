@@ -203,7 +203,7 @@ fn open_err(data: Vec<u8>, opts: &Options) -> Error {
     }
 }
 
-fn packets(d: &mut dyn Demuxer) -> Vec<(u64, u32, Vec<u8>)> {
+fn packets(d: &mut dyn Demuxer) -> Vec<(i64, u32, Vec<u8>)> {
     let mut out = Vec::new();
     let mut p = Packet::default();
     while d.next_packet(&mut p).expect("packet") {
@@ -241,7 +241,7 @@ fn the_audio_track_is_described_from_the_sample_entry_and_tables() {
 fn packets_follow_the_sample_tables_across_chunks() {
     let mut d = open(file(&Spec::default()));
     let got = packets(&mut d);
-    let want: Vec<(u64, u32, Vec<u8>)> = vec![
+    let want: Vec<(i64, u32, Vec<u8>)> = vec![
         (0, 4096, AUDIO[0].to_vec()),
         (4096, 4096, AUDIO[1].to_vec()),
         (8192, 1000, AUDIO[2].to_vec()),

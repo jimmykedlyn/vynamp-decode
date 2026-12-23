@@ -147,6 +147,7 @@ pub fn open_riff(mut src: Box<dyn Source>, opts: &Options) -> Result<RiffDemuxer
         sample_rate: fmt.sample_rate,
         channels: fmt.channels,
         channel_mask: fmt.channel_mask,
+        timeline_origin: 0,
         frames: declared,
         delay: 0,
         padding: 0,
@@ -200,17 +201,18 @@ impl Demuxer for RiffDemuxer {
             out.data.truncate((whole * self.block) as usize);
         }
         out.track = 0;
-        out.pts = self.next_frame;
+        out.pts = i64::try_from(self.next_frame).unwrap_or(0);
         out.offset = self.src.position().saturating_sub(got as u64);
         out.frames = whole as u32;
         self.next_frame += whole;
         Ok(true)
     }
 
-    fn seek(&mut self, track: u32, frame: u64) -> Result<SeekTo> {
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo> {
         if track != 0 {
             return Err(Error::Unsupported("track"));
         }
+        let frame = u64::try_from(frame.max(0)).map_err(|_| Error::Unsupported("track"))?;
         let frame = self.total.map_or(frame, |t| frame.min(t));
         let pos = frame
             .checked_mul(self.block)
@@ -221,7 +223,10 @@ impl Demuxer for RiffDemuxer {
             })?;
         self.src.seek(pos)?;
         self.next_frame = frame;
-        Ok(SeekTo { frame, preroll: 0 })
+        Ok(SeekTo {
+            frame: i64::try_from(frame).unwrap_or(i64::MAX),
+            preroll: 0,
+        })
     }
 
     fn drain_events(&mut self, out: &mut Vec<Event>) {

@@ -465,7 +465,7 @@ impl MpaDemuxer {
     fn emit_silence(&mut self, out: &mut Packet) {
         let spf = self.spf();
         out.track = 0;
-        out.pts = self.fill_idx * spf;
+        out.pts = i64::try_from(self.fill_idx * spf).unwrap_or(i64::MAX);
         out.frames = self.ref_h.samples;
         out.offset = self.fill_offset;
         out.data.clear();
@@ -602,7 +602,7 @@ impl MpaDemuxer {
         let lost = self.lost_frames(q - pos);
         let resume = self.idx + lost;
         self.event(Event::CorruptFrame {
-            pts: self.idx * spf,
+            pts: i64::try_from(self.idx * spf).unwrap_or(i64::MAX),
             offset: pos,
             frames: u32::try_from(lost.saturating_mul(spf)).unwrap_or(u32::MAX),
         });
@@ -951,6 +951,7 @@ pub fn open_mpa(mut src: Box<dyn Source>, opts: &Options) -> Result<MpaDemuxer> 
         sample_rate: h.sample_rate,
         channels: h.channels(),
         channel_mask: 0,
+        timeline_origin: 0,
         frames,
         delay,
         padding,
@@ -1036,7 +1037,7 @@ impl Demuxer for MpaDemuxer {
                 // Strict mode ends the stream there; Resilient mode reports it once.
                 if !self.strict() {
                     self.event(Event::CorruptFrame {
-                        pts: self.idx * spf,
+                        pts: i64::try_from(self.idx * spf).unwrap_or(i64::MAX),
                         offset: pos,
                         frames: 0,
                     });
@@ -1057,7 +1058,7 @@ impl Demuxer for MpaDemuxer {
                 return Err(e);
             }
             self.event(Event::CorruptFrame {
-                pts: self.idx * spf,
+                pts: i64::try_from(self.idx * spf).unwrap_or(i64::MAX),
                 offset: pos,
                 frames: self.ref_h.samples,
             });
@@ -1073,7 +1074,7 @@ impl Demuxer for MpaDemuxer {
                 });
             }
             self.event(Event::CorruptFrame {
-                pts: self.idx * spf,
+                pts: i64::try_from(self.idx * spf).unwrap_or(i64::MAX),
                 offset: pos,
                 frames: self.ref_h.samples,
             });
@@ -1095,7 +1096,7 @@ impl Demuxer for MpaDemuxer {
         let (pts, samples) = (self.idx * spf, self.ref_h.samples);
         let frame = self.window(pos, len)?;
         out.track = 0;
-        out.pts = pts;
+        out.pts = i64::try_from(pts).unwrap_or(i64::MAX);
         out.frames = samples;
         out.offset = pos;
         out.data.clear();
@@ -1109,11 +1110,12 @@ impl Demuxer for MpaDemuxer {
         Ok(true)
     }
 
-    fn seek(&mut self, track: u32, frame: u64) -> Result<SeekTo> {
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo> {
         self.opts.cancel.check()?;
         if track != 0 {
             return Err(Error::Unsupported("track"));
         }
+        let frame = u64::try_from(frame.max(0)).map_err(|_| Error::Unsupported("track"))?;
         let spf = self.spf();
         let goal = frame / spf;
         let layer3 = self.ref_h.layer == 3;
@@ -1139,7 +1141,7 @@ impl Demuxer for MpaDemuxer {
                 self.done = false;
                 let first = idx * spf;
                 Ok(SeekTo {
-                    frame: first,
+                    frame: i64::try_from(first).unwrap_or(i64::MAX),
                     preroll: frame.saturating_sub(first),
                 })
             }
@@ -1148,7 +1150,7 @@ impl Demuxer for MpaDemuxer {
                 self.idx = total;
                 self.done = true;
                 Ok(SeekTo {
-                    frame: total * spf,
+                    frame: i64::try_from(total * spf).unwrap_or(i64::MAX),
                     preroll: 0,
                 })
             }

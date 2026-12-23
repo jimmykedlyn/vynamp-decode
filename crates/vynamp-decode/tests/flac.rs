@@ -199,12 +199,17 @@ fn a_stream_without_its_leading_frames_is_rebased_and_decodes_strictly() {
     let mut cut = plain[..audio_start(&plain)].to_vec();
     cut.extend_from_slice(&plain[cut_at..]);
     let mut r = reader(cut, Mode::Strict);
-    assert_eq!(r.frames(), Some(want[0].len() as u64 - origin));
+    assert_eq!(r.frames(), Some((want[0].len() as i64 - origin) as u64));
     let (got, end) = drain(&mut r);
     end.unwrap();
     assert_eq!(got[0][..], want[0][origin as usize..]);
     assert_eq!(got[1][..], want[1][origin as usize..]);
-    assert_eq!(r.take_events(), vec![Event::TimelineRebased { origin }]);
+    assert_eq!(
+        r.take_events(),
+        vec![Event::TimelineRebased {
+            origin: u64::try_from(origin).unwrap_or(0)
+        }]
+    );
 }
 
 #[test]

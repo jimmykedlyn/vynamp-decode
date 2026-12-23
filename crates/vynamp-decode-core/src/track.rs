@@ -20,6 +20,8 @@ pub enum CodecId {
     Alac,
     /// Vorbis I; `Track::codec_private` holds the three Vorbis headers.
     Vorbis,
+    /// Opus; `Track::codec_private` holds OpusHead and OpusTags.
+    Opus,
 }
 
 /// How reliable a track's `delay`, `padding` and `frames` are.
@@ -46,6 +48,9 @@ pub struct Track {
     pub channels: u16,
     /// Channel position mask (0 if unspecified).
     pub channel_mask: u32,
+    /// Absolute coordinate of the first raw local frame of the track. Formats
+    /// without a special origin use zero.
+    pub timeline_origin: i64,
     /// Total frames, if known.
     pub frames: Option<u64>,
     /// Encoder delay in frames to skip at the start.

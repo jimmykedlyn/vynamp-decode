@@ -1,0 +1,59 @@
+TASK-E01-13 red proof
+Date: 2026-12-23
+
+Step 1: ADR-028 temporal API migration test first (red)
+Command: cargo test -p vynamp-decode-core --test temporal_api
+Failures: E0609 no field timeline_origin on Track; E0433 unresolved Reader::open_with_with_decoder; pts: u64 mismatch (E0308) in SignedDemuxer
+
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0053]: method `seek` has an incompatible type for trait
+error[E0560]: struct `Track` has no field named `timeline_origin`
+error[E0308]: mismatched types
+error[E0308]: mismatched types
+error[E0277]: the trait bound `usize: From<u32>` is not satisfied
+error[E0308]: mismatched types
+error[E0277]: cannot add `i64` to `u64`
+error[E0609]: no field `timeline_origin` on type `Track`
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error: could not compile `vynamp-decode-core` (test "temporal_api") due to 15 previous errors
+
+Step 3: Opus adapter unit tests (red -> green)
+Command: cargo test -p vynamp-decode-opus --all-features --locked
+File: crates/vynamp-decode-opus/src/lib.rs
+
+Red (test written before implementation):
+- new_rejects_wrong_codec: Err(Error::Unsupported(_)) expected for non-Opus track
+- new_accepts_valid_stereo_track: Ok decoder with pre_skip == 312
+- decodes_celt_packet_produces_nonempty_pcm: config 31 packet decodes to 960 frames of stereo F32, non-silent
+- reset_clears_decoder_state: reset then re-decode yields 960 frames
+
+Green after implementation: all 4 unit tests pass.
+
+Step 5: Integration oracle `opus_celt_matches_the_ffmpeg_reference` (DECODE-AC-56).
+Command: cargo test -p vynamp-decode --test opus_celt --all-features
+File: crates/vynamp-decode/tests/opus_celt.rs
+Result: 2 of 3 tests pass; `opus_track_metadata_uses_real_fixture` and
+`opus_probe_rejects_non_ogg` pass. `opus_celt_matches_the_ffmpeg_reference`
+FAILS: channel 1 SNR 76.95 dB < 90 dB (channel 0 = 92.06 dB). Track metadata,
+raw/delay/padding/trimmed timeline, seek, probe rejection all match the
+fixture; only the SNR gate is missed.
+
+Causa-raiz do canal 1 (aplicada e confirmada): o `out` do `decode` era preparado com os
+canais do buffer de saída do symphonia (`buf.spec().channels().count()`) em vez dos canais
+do `track`. Em estéreo, quando o buffer do symphonia reporta menos canais que o track, o
+canal 1 ficava silencioso (`plane_f32_mut(1)` = `None`). Fix em
+`crates/vynamp-decode-opus/src/lib.rs`: `OpusDecoder` guarda `channels: u16` do `track` em
+`new()` e `decode` prepara `out` com `self.channels` (canais do track) e itera
+`for c in 0..usize::from(self.channels)`; se `buf.plane(c)` for `None` (buffer do symphonia
+com menos canais que o track), devolve `Error::Invalid`. Nunca preenche silêncio nem pula
+canais. Após o fix o canal 1 produz sinal, mas o SNR permanece em 76.95 dB.
+
+Blocker (ADR-029 §5): `symphonia-opus` 0.1.3 cannot reach the required
+SNR >= 90 dB against the FFmpeg-fixed libopus reference for this fixture
+(channel 1 = 76.95 dB), so DECODE-AC-56 is not met and the task does not
+deliver until a new ADR/review addresses the precision gap.

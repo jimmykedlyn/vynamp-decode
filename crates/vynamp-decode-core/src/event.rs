@@ -10,8 +10,8 @@
 pub enum Event {
     /// A corrupt frame was replaced or skipped.
     CorruptFrame {
-        /// Timeline position of the frame, in frames.
-        pts: u64,
+        /// Absolute timeline coordinate of the frame, in frames.
+        pts: i64,
         /// Absolute source byte position of the frame.
         offset: u64,
         /// Number of frames affected.
