@@ -37,7 +37,7 @@ Validação/repin: gerar as fixtures do DECODE-AC-57 (SILK-only e híbrido), val
   fixada pela E01-13 (ADR-028 e specs integradas).
 - **Não** faz encoding nem prova a regra de não anunciá-lo (`DECODE-REQ-59`, dona
   `TASK-E01-07`).
-- **Não** implementa parser Ogg separado; consome o demuxer compartilhado.
+- **Não** implementa parser Ogg separado; consome o demuxer compartilhado (ADR-029).
 - O repin do submódulo no umbrella é PR próprio do umbrella, apontando para o merge
   commit, conforme o contrato de `AGENTS.md`.
 
