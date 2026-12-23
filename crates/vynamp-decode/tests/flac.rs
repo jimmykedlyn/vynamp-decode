@@ -204,7 +204,12 @@ fn a_stream_without_its_leading_frames_is_rebased_and_decodes_strictly() {
     end.unwrap();
     assert_eq!(got[0][..], want[0][origin as usize..]);
     assert_eq!(got[1][..], want[1][origin as usize..]);
-    assert_eq!(r.take_events(), vec![Event::TimelineRebased { origin: u64::try_from(origin).unwrap_or(0) }]);
+    assert_eq!(
+        r.take_events(),
+        vec![Event::TimelineRebased {
+            origin: u64::try_from(origin).unwrap_or(0)
+        }]
+    );
 }
 
 #[test]

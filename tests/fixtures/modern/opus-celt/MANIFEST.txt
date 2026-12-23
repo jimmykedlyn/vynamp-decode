@@ -1,0 +1,3 @@
+# arquivo|sha256|rate|channels|frames|comando|gerador
+in.ogg|8cc606013ab7af060ede98873ed078e4c8db0be193a01d9be6109745fc4879fa|48000|2|48312|ffmpeg -v error -y -stream_loop 9 -i ../../../../tools/fixtures/source-sine.wav -fflags +bitexact -flags:a +bitexact -c:a libopus -application audio -serial_offset 0 in.ogg|ffmpeg version n8.1.3-35-gf1acb0a266-20261111 Copyright (c) 2000-2026 the FFmpeg developers
+ref.wav|ab257ef88fe7a8985abc1dadd208970ad96cb9d82a278d0649e40508d14f12c4|48000|2|48312|ffmpeg -v error -y -i in.ogg -fflags +bitexact -flags:a +bitexact -c:a pcm_f32le -f wav ref.wav|ffmpeg version n8.1.3-35-gf1acb0a266-20261111 Copyright (c) 2000-2026 the FFmpeg developers

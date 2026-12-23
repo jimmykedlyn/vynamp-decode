@@ -22,7 +22,9 @@ pub fn probe_ogg(header: &[u8]) -> u8 {
 struct OggPacket {
     data: Vec<u8>,
     offset: u64,
-    pts: u64,
+    // Absolute signed coordinate for Opus (ADR-028); for Vorbis the value is a
+    // local index that fits comfortably in u64, stored as-is.
+    pts: i64,
     frames: u64,
 }
 
@@ -195,13 +197,37 @@ fn append_bytes(target: &mut Vec<u8>, source: &[u8], max: usize) -> Result<()> {
     Ok(())
 }
 
+/// Per-codec demuxing state. The shared Ogg parser handles pages, lacing and
+/// packet assembly; this state owns the codec-specific header and granule rules.
+enum CodecState {
+    Vorbis {
+        block_sizes: [u64; 2],
+        modes: Vec<bool>,
+    },
+    /// CELT-only fullband profile (TASK-E01-13): rate 48 kHz, mapping family 0,
+    /// mono/stereo, `output_gain = 0`, TOC configs 28-31 on every packet.
+    Opus {
+        pre_skip: u32,
+        /// Raw packet durations in decode order (one per audio packet).
+        durations: Vec<u32>,
+    },
+}
+
+impl CodecState {
+    fn vorbis() -> Self {
+        Self::Vorbis {
+            block_sizes: [0; 2],
+            modes: Vec::new(),
+        }
+    }
+}
+
 struct OggData {
     headers: Vec<Vec<u8>>,
     packets: Vec<OggPacket>,
     rate: u32,
     channels: u16,
-    block_sizes: [u64; 2],
-    modes: Vec<bool>,
+    state: Option<CodecState>,
 }
 
 impl OggData {
@@ -211,8 +237,7 @@ impl OggData {
             packets: Vec::new(),
             rate: 0,
             channels: 0,
-            block_sizes: [0; 2],
-            modes: Vec::new(),
+            state: None,
         }
     }
 
@@ -222,66 +247,170 @@ impl OggData {
         packet_offset: u64,
         options: &Options,
     ) -> Result<()> {
-        if self.headers.len() < 3 {
-            let expected = [1, 3, 5][self.headers.len()];
-            if packet.len() < 7
-                || packet[0] != expected
-                || &packet[1..7] != b"vorbis"
-                || (self.headers.len() < 2 && packet.last().is_none_or(|byte| byte & 1 != 1))
-            {
-                if self.headers.is_empty() {
-                    return Err(Error::Unsupported("ogg codec"));
-                }
-                return Err(invalid("vorbis header", packet_offset));
-            }
-            match self.headers.len() {
-                0 => {
-                    if packet.len() != 30
-                        || u32le(&packet[7..11]) != 0
-                        || [16, 20, 24].iter().any(|at| {
-                            i32::from_le_bytes([
-                                packet[*at],
-                                packet[*at + 1],
-                                packet[*at + 2],
-                                packet[*at + 3],
-                            ]) < -1
-                        })
-                    {
-                        return Err(invalid("vorbis identification header", packet_offset));
-                    }
-                    self.channels = u16::from(packet[11]);
-                    self.rate = u32le(&packet[12..16]);
-                    options.limits.check_channels(self.channels)?;
-                    options.limits.check_sample_rate(self.rate)?;
-                    let block0 = packet[28] & 0x0f;
-                    let block1 = packet[28] >> 4;
-                    if !(6..=13).contains(&block0)
-                        || !(block0..=13).contains(&block1)
-                        || packet[29] != 1
-                    {
-                        return Err(invalid("vorbis identification header", packet_offset));
-                    }
-                }
-                1 => validate_comment(packet, packet_offset)?,
-                2 => {
-                    if packet.len() > 15 && packet.get(8..11) == Some(&[0x42, 0x43, 0x56]) {
-                        self.modes = parse_modes(packet, self.channels, packet_offset)?;
-                        let ident = &self.headers[0];
-                        self.block_sizes = [1u64 << (ident[28] & 0x0f), 1u64 << (ident[28] >> 4)];
-                    }
-                }
-                _ => return Err(invalid("vorbis headers", packet_offset)),
-            }
+        let header_limit = match &self.state {
+            Some(CodecState::Opus { .. }) => 2,
+            _ => 3,
+        };
+        if self.headers.len() < header_limit {
+            self.process_header(packet, packet_offset, options)?;
             try_reserve(&mut self.headers, 1, LimitKind::Metadata)?;
             self.headers.push(std::mem::take(packet));
             return Ok(());
         }
-        try_reserve(&mut self.packets, 1, LimitKind::Metadata)?;
-        self.packets.push(OggPacket {
-            data: std::mem::take(packet),
-            offset: packet_offset,
-            pts: 0,
-            frames: 0,
+        match self.state.as_mut() {
+            Some(CodecState::Opus { durations, .. }) => {
+                // The fullband profile accepts only CELT TOC configs 28-31;
+                // anything else the codec recognizes but the profile does not
+                // cover (DECODE-AC-59).
+                if packet
+                    .first()
+                    .is_some_and(|toc| !matches!(toc >> 3, 28..=31))
+                {
+                    return Err(Error::Unsupported("opus profile"));
+                }
+                validate_opus_packet(packet, packet_offset)?;
+                let frames = opus_packet_frames(packet, packet_offset)?;
+                let frames = u32::try_from(frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
+                try_reserve(durations, 1, LimitKind::Frames)?;
+                durations.push(frames);
+                try_reserve(&mut self.packets, 1, LimitKind::Metadata)?;
+                self.packets.push(OggPacket {
+                    data: std::mem::take(packet),
+                    offset: packet_offset,
+                    pts: 0,
+                    frames: u64::from(frames),
+                });
+            }
+            Some(CodecState::Vorbis { .. }) | None => {
+                try_reserve(&mut self.packets, 1, LimitKind::Metadata)?;
+                self.packets.push(OggPacket {
+                    data: std::mem::take(packet),
+                    offset: packet_offset,
+                    pts: 0,
+                    frames: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses and validates one of the first three codec headers. On an
+    /// unrecognised first header the error is `Unsupported("ogg codec")`.
+    fn process_header(
+        &mut self,
+        packet: &mut [u8],
+        packet_offset: u64,
+        options: &Options,
+    ) -> Result<()> {
+        if self.headers.is_empty() && packet.len() >= 8 && &packet[..8] == b"OpusHead" {
+            return self.process_opus_head(packet, packet_offset, options);
+        }
+        if self.headers.is_empty() && packet.len() >= 8 && &packet[1..8] == b"pusHead" {
+            // A corrupted OpusHead magic is a broken Opus stream, not an
+            // unknown codec.
+            return Err(invalid("opus head", packet_offset));
+        }
+        if matches!(self.state, Some(CodecState::Opus { .. })) {
+            if packet.len() >= 8 && &packet[..8] == b"OpusTags" {
+                return validate_opus_tags(packet, packet_offset);
+            }
+            return Err(invalid("opus head", packet_offset));
+        }
+        let expected = [1, 3, 5][self.headers.len()];
+        if packet.len() < 7
+            || packet[0] != expected
+            || &packet[1..7] != b"vorbis"
+            || (self.headers.len() < 2 && packet.last().is_none_or(|byte| byte & 1 != 1))
+        {
+            if self.headers.is_empty() {
+                return Err(Error::Unsupported("ogg codec"));
+            }
+            return Err(invalid("vorbis header", packet_offset));
+        }
+        match self.headers.len() {
+            0 => {
+                if packet.len() != 30
+                    || u32le(&packet[7..11]) != 0
+                    || [16, 20, 24].iter().any(|at| {
+                        i32::from_le_bytes([
+                            packet[*at],
+                            packet[*at + 1],
+                            packet[*at + 2],
+                            packet[*at + 3],
+                        ]) < -1
+                    })
+                {
+                    return Err(invalid("vorbis identification header", packet_offset));
+                }
+                self.channels = u16::from(packet[11]);
+                self.rate = u32le(&packet[12..16]);
+                options.limits.check_channels(self.channels)?;
+                options.limits.check_sample_rate(self.rate)?;
+                let block0 = packet[28] & 0x0f;
+                let block1 = packet[28] >> 4;
+                if !(6..=13).contains(&block0)
+                    || !(block0..=13).contains(&block1)
+                    || packet[29] != 1
+                {
+                    return Err(invalid("vorbis identification header", packet_offset));
+                }
+            }
+            1 => validate_comment(packet, packet_offset)?,
+            2 => {
+                if packet.len() > 15 && packet.get(8..11) == Some(&[0x42, 0x43, 0x56]) {
+                    let CodecState::Vorbis { block_sizes, modes } =
+                        self.state.get_or_insert_with(CodecState::vorbis)
+                    else {
+                        return Err(Error::Unsupported("ogg codec"));
+                    };
+                    *modes = parse_modes(packet, self.channels, packet_offset)?;
+                    let ident = &self.headers[0];
+                    *block_sizes = [1u64 << (ident[28] & 0x0f), 1u64 << (ident[28] >> 4)];
+                }
+            }
+            _ => return Err(invalid("vorbis headers", packet_offset)),
+        }
+        Ok(())
+    }
+
+    /// Parses the OpusHead header and validates the supported profile
+    /// (TASK-E01-13): 48 kHz, mapping family 0, mono/stereo, `output_gain = 0`.
+    fn process_opus_head(
+        &mut self,
+        packet: &mut [u8],
+        packet_offset: u64,
+        options: &Options,
+    ) -> Result<()> {
+        if packet.len() < 19 {
+            return Err(invalid("opus head", packet_offset));
+        }
+        let version = packet[8];
+        let channels = u16::from(packet[9]);
+        let pre_skip = u32::from(u16::from_le_bytes([packet[10], packet[11]]));
+        let rate = u32le(&packet[12..16]);
+        let gain = i16::from_le_bytes([packet[16], packet[17]]);
+        let family = packet[18];
+        // Structural errors are `Invalid`; a well-formed head outside the
+        // supported profile is `Unsupported` (DECODE-AC-59).
+        if version > 15 {
+            return Err(Error::Unsupported("opus profile"));
+        }
+        if channels < 1 || family > 1 || (family == 0 && packet.len() != 19) {
+            return Err(invalid("opus head", packet_offset));
+        }
+        if family != 0 {
+            return Err(Error::Unsupported("opus profile"));
+        }
+        if rate != 48_000 || gain != 0 || channels > 2 {
+            return Err(Error::Unsupported("opus profile"));
+        }
+        self.channels = channels;
+        self.rate = rate;
+        options.limits.check_channels(channels)?;
+        options.limits.check_sample_rate(rate)?;
+        self.state = Some(CodecState::Opus {
+            pre_skip,
+            durations: Vec::new(),
         });
         Ok(())
     }
@@ -601,6 +730,218 @@ fn read_u32(packet: &[u8], at: &mut usize, offset: u64) -> Result<u32> {
     Ok(u32le(bytes))
 }
 
+/// Validates the OpusTags header (RFC 7845 §5.2): magic, then the Vorbis
+/// comment structure, then the "fill" byte 0x80 followed by the framing flag.
+fn validate_opus_tags(packet: &[u8], offset: u64) -> Result<()> {
+    if packet.len() < 8 {
+        return Err(invalid("opus tags", offset));
+    }
+    if packet.len() == 8 {
+        // Magic alone is too short to carry a comment header.
+        return Err(invalid("opus tags", offset));
+    }
+    // The comment structure starts after the 8-byte magic: vendor string,
+    // comment list, framing byte (RFC 7845 section 5.2).
+    validate_comment_body(&packet[8..], offset, false)
+}
+
+/// Validates a Vorbis comment structure without the 7-byte codec prefix:
+/// vendor string, comment list, and the framing byte 1.
+fn validate_comment_body(packet: &[u8], offset: u64, framing: bool) -> Result<()> {
+    let mut at = 0usize;
+    let vendor_len = read_u32(packet, &mut at, offset)? as usize;
+    let vendor_end = at
+        .checked_add(vendor_len)
+        .ok_or(Error::Limit(LimitKind::Metadata))?;
+    let vendor = packet
+        .get(at..vendor_end)
+        .ok_or_else(|| invalid("opus tags", offset))?;
+    std::str::from_utf8(vendor).map_err(|_| invalid("vorbis comment utf-8", offset))?;
+    at = vendor_end;
+    let count = read_u32(packet, &mut at, offset)? as usize;
+    for _ in 0..count {
+        let length = read_u32(packet, &mut at, offset)? as usize;
+        let end = at
+            .checked_add(length)
+            .ok_or(Error::Limit(LimitKind::Metadata))?;
+        let comment = packet
+            .get(at..end)
+            .ok_or_else(|| invalid("opus tags", offset))?;
+        let comment =
+            std::str::from_utf8(comment).map_err(|_| invalid("vorbis comment utf-8", offset))?;
+        let (key, value) = comment
+            .split_once('=')
+            .ok_or_else(|| invalid("vorbis comment field", offset))?;
+        if key.is_empty()
+            || key
+                .bytes()
+                .any(|byte| !(0x20..=0x7d).contains(&byte) || byte == b'=')
+        {
+            return Err(invalid("vorbis comment field", offset));
+        }
+        let _ = value;
+        at = end;
+    }
+    if framing && (at.checked_add(1) != Some(packet.len()) || packet[at] != 1) {
+        return Err(invalid("opus tags", offset));
+    }
+    Ok(())
+}
+
+/// Duration in samples at 48 kHz of one Opus packet, from its TOC (RFC 6716
+/// §3.1): configs 0-11 SILK 10/20 ms, 12-15 CELT narrow/mid 2.5/5 ms,
+/// 16-31 CELT wideband/fullband 2.5/5/10/20 ms.
+fn opus_packet_frames(packet: &[u8], offset: u64) -> Result<u64> {
+    let Some(toc) = packet.first().copied() else {
+        return Err(invalid("opus packet framing", offset));
+    };
+    let config = usize::from(toc >> 3);
+    let code = toc & 3;
+    let frames = match code {
+        0 => 1,
+        1 => 2,
+        2 => 1,
+        _ => return Err(invalid("opus packet framing", offset)),
+    };
+    Ok(u64::from(PACKET_SAMPLES[config.min(PACKET_SAMPLES.len() - 1)]) * frames as u64)
+}
+
+/// Timeline state for one Opus logical stream (ADR-028, RFC 7845 §4.5).
+struct OpusStream {
+    /// Pre-skip from OpusHead, in samples at 48 kHz.
+    pre_skip: u32,
+    /// Granule coordinate of the first audible sample, `None` until the first
+    /// audio page that completes a packet is seen.
+    origin_granule: Option<i64>,
+    /// Granule coordinate of the last page that completed a packet.
+    last_granule: i64,
+    /// Absolute PTS of the next audio packet (see ADR-028 section 6).
+    next_pts: i64,
+}
+
+impl OpusStream {
+    fn new() -> Self {
+        Self {
+            pre_skip: 0,
+            origin_granule: None,
+            last_granule: 0,
+            next_pts: 0,
+        }
+    }
+
+    /// Applies the RFC 7845 section 4.5 rules to one page that completed
+    /// packets. `granule` is the page granule position (`-1` unknown), `eos`
+    /// marks the EOS page, `has_packets` whether this page completed packets,
+    /// and `d_first` the total duration of those packets.
+    fn update(
+        &mut self,
+        granule: i64,
+        eos: bool,
+        has_packets: bool,
+        d_first: u64,
+        offset: u64,
+    ) -> Result<()> {
+        if !has_packets {
+            // Pages that complete no packet may repeat the previous granule or
+            // carry `-1`; anything else is a structural error (RFC 7845 §4.4).
+            if granule != -1 && (self.origin_granule.is_none() || granule != self.last_granule) {
+                return Err(invalid("opus granule position", offset));
+            }
+            return Ok(());
+        }
+        let d_first = i64::try_from(d_first).map_err(|_| Error::Limit(LimitKind::Frames))?;
+        if self.origin_granule.is_none() {
+            // First audio page to complete a packet (RFC 7845 §4.5).
+            if granule == -1 {
+                return Err(invalid("opus granule position", offset));
+            }
+            if granule < i64::from(self.pre_skip) {
+                return Err(invalid("opus granule position", offset));
+            }
+            if !eos && granule < d_first {
+                return Err(invalid("opus granule position", offset));
+            }
+            let initial = if granule > d_first {
+                let initial = granule
+                    .checked_sub(d_first)
+                    .ok_or_else(|| invalid("opus granule position", offset))?;
+                // RFC 7845 §4.5: the PCM start position must be positive.
+                if initial <= i64::from(self.pre_skip) {
+                    return Err(invalid("opus granule position", offset));
+                }
+                initial
+            } else {
+                // Branches `<` and `==`: origin granule is zero.
+                0
+            };
+            self.origin_granule = Some(initial);
+            self.next_pts = initial - i64::from(self.pre_skip);
+            self.last_granule = granule;
+            return Ok(());
+        }
+        if granule == -1 {
+            // Unknown granule after the origin is only valid if this page
+            // completes no packet, which the caller already ruled out.
+            return Err(invalid("opus granule position", offset));
+        }
+        if granule < self.last_granule {
+            return Err(invalid("opus granule position", offset));
+        }
+        self.last_granule = granule;
+        Ok(())
+    }
+}
+
+/// Sample counts at 48 kHz for configs 0-31 (RFC 6716 §3.1 duration table).
+const PACKET_SAMPLES: [u16; 32] = [
+    480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 120, 120, 240, 240, 120, 120, 240,
+    240, 480, 480, 960, 960, 480, 480, 960, 960, 480, 480, 960, 960,
+];
+
+/// Structural validation of one Opus packet: non-empty TOC, a supported frame
+/// count code, and consistent frame lengths (RFC 6716 §3). Code 3 (padding)
+/// is outside the TASK-E01-13 profile; the decoder never emits it.
+fn validate_opus_packet(packet: &[u8], offset: u64) -> Result<()> {
+    let Some(toc) = packet.first().copied() else {
+        return Err(invalid("opus packet framing", offset));
+    };
+    let code = toc & 3;
+    match code {
+        0 => Ok(()),
+        1 => {
+            if packet.len() < 3 {
+                return Err(invalid("opus packet framing", offset));
+            }
+            Ok(())
+        }
+        2 => {
+            // Code 2 with two channels carries a frame-count byte N == 2 and
+            // VBR lengths L1, L2 that must consume the remaining payload.
+            if packet.len() < 2 {
+                return Err(invalid("opus packet framing", offset));
+            }
+            if packet.len() > 2 {
+                let count = usize::from(packet[1]);
+                let body = packet.len() - 2;
+                if count != 2 {
+                    return Err(invalid("opus packet framing", offset));
+                }
+                // Two one-byte lengths after the count byte.
+                if body < 2 {
+                    return Err(invalid("opus packet framing", offset));
+                }
+                let l1 = usize::from(packet[2]);
+                let l2 = usize::from(packet[3]);
+                if l1.saturating_add(l2) != body.saturating_sub(2) {
+                    return Err(invalid("opus packet framing", offset));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(invalid("opus packet framing", offset)),
+    }
+}
+
 /// Opens an Ogg source, validates pages and extracts the first Vorbis logical stream.
 pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDemuxer> {
     options.cancel.check()?;
@@ -617,6 +958,7 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
     let mut last_granule = 0u64;
     let mut previous_block: Option<u64> = None;
     let mut pages_seen = 0usize;
+    let mut opus = OpusStream::new();
 
     loop {
         options.cancel.check()?;
@@ -674,6 +1016,9 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
             if *lace < 255 {
                 let before = data.packets.len();
                 data.process_packet(&mut pending, packet_offset, options)?;
+                if let Some(CodecState::Opus { pre_skip, .. }) = &data.state {
+                    opus.pre_skip = *pre_skip;
+                }
                 if data.packets.len() > before {
                     try_reserve(&mut page_packet_indices, 1, LimitKind::Metadata)?;
                     page_packet_indices.push(data.packets.len() - 1);
@@ -686,10 +1031,14 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                 .packets
                 .get(index)
                 .ok_or_else(|| invalid("ogg packet state", page.offset))?;
-            if data.modes.is_empty() {
+            let (modes, block_sizes) = match &data.state {
+                Some(CodecState::Vorbis { modes, block_sizes }) => (modes, block_sizes),
+                _ => (&Vec::<bool>::new(), &[0u64; 2]),
+            };
+            if modes.is_empty() {
                 page_spans.push(0);
             } else {
-                let mode_bits = SetupBits::ilog(data.modes.len().saturating_sub(1) as u32);
+                let mode_bits = SetupBits::ilog(modes.len().saturating_sub(1) as u32);
                 let mut audio_bits = SetupBits {
                     data: &packet.data,
                     bit: 0,
@@ -698,11 +1047,10 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                     return Err(invalid("vorbis audio packet", packet.offset));
                 }
                 let mode = audio_bits.read(mode_bits)? as usize;
-                let is_large = *data
-                    .modes
+                let is_large = *modes
                     .get(mode)
                     .ok_or_else(|| invalid("vorbis audio mode", packet.offset))?;
-                let block = data.block_sizes[usize::from(is_large)];
+                let block = block_sizes[usize::from(is_large)];
                 let span = previous_block.map_or(0, |previous| (previous + block) / 4);
                 previous_block = Some(block);
                 page_spans.push(span);
@@ -711,6 +1059,46 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
         let granule = page.granule();
         if granule < -1 {
             return Err(invalid("ogg granule position", page.offset));
+        }
+        if matches!(data.state, Some(CodecState::Opus { .. }))
+            && data.headers.len() == 2
+            && (!page_packet_indices.is_empty() || page.is_eos())
+        {
+            let d_first = page_packet_indices
+                .iter()
+                .map(|&index| data.packets[index].frames)
+                .try_fold(0u64, u64::checked_add)
+                .ok_or(Error::Limit(LimitKind::Frames))?;
+            opus.update(
+                granule,
+                page.is_eos(),
+                !page_packet_indices.is_empty(),
+                d_first,
+                page.offset,
+            )?;
+            // Packet PTS: absolute coordinate of the first frame this packet
+            // contributes, per ADR-028 section 6. `opus.next_pts` starts at
+            // `timeline_origin` and advances by each packet's raw duration.
+            let mut running = opus.next_pts;
+            for &index in &page_packet_indices {
+                let packet = &mut data.packets[index];
+                packet.pts = running;
+                running = running
+                    .checked_add(
+                        i64::try_from(packet.frames)
+                            .map_err(|_| Error::Limit(LimitKind::Frames))?,
+                    )
+                    .ok_or(Error::Limit(LimitKind::Frames))?;
+            }
+            opus.next_pts = running;
+            if page.is_eos() {
+                if !pending.is_empty() {
+                    return Err(invalid("ogg eos packet continuation", page.offset));
+                }
+                selected_eos = true;
+                saw_selected_eos = true;
+            }
+            continue;
         }
         let has_audio = data.headers.len() == 3;
         if granule >= 0 {
@@ -729,13 +1117,17 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                         .packets
                         .get_mut(index)
                         .ok_or_else(|| invalid("ogg packet state", page.offset))?;
-                    packet.pts = packet_pts;
+                    packet.pts = packet_pts as i64;
                     packet.frames = *span;
                     packet_pts = packet_pts
                         .checked_add(*span)
                         .ok_or(Error::Limit(LimitKind::Frames))?;
                 }
-                if data.modes.is_empty() {
+                let no_modes = match &data.state {
+                    Some(CodecState::Vorbis { modes, .. }) => modes.is_empty(),
+                    _ => true,
+                };
+                if no_modes {
                     if page_packet_indices.len() != 1 {
                         return Err(Error::Unsupported("multiple audio packets per page"));
                     }
@@ -743,7 +1135,7 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
                         .packets
                         .get_mut(page_packet_indices[0])
                         .ok_or_else(|| invalid("ogg packet state", page.offset))?;
-                    packet.pts = last_granule;
+                    packet.pts = last_granule as i64;
                     packet.frames = granule
                         .checked_sub(last_granule)
                         .ok_or_else(|| invalid("ogg granule position", page.offset))?;
@@ -791,17 +1183,15 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
             saw_selected_eos = true;
         }
     }
+    let is_opus = matches!(data.state, Some(CodecState::Opus { .. }));
+    let expected_headers = if is_opus { 2 } else { 3 };
     if selected_serial.is_none()
         || pages_seen == 0
         || !saw_selected_eos
         || !pending.is_empty()
-        || data.headers.len() != 3
+        || data.headers.len() != expected_headers
     {
         return Err(invalid("unexpected eof", source.position()));
-    }
-    options.limits.check_frames(last_granule)?;
-    if data.packets.is_empty() {
-        return Err(invalid("ogg audio packets", source.position()));
     }
     let mut private = Vec::new();
     for header in data.headers {
@@ -810,18 +1200,65 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
         private.extend_from_slice(&len.to_le_bytes());
         private.extend_from_slice(&header);
     }
-    let track = Track {
-        id: selected_serial.ok_or_else(|| invalid("ogg serial", 0))?,
-        codec: CodecId::Vorbis,
-        sample_rate: data.rate,
-        channels: data.channels,
-        channel_mask: 0,
-        timeline_origin: 0,
-        frames: Some(last_granule),
-        delay: 0,
-        padding: 0,
-        gapless: GaplessKind::Exact,
-        codec_private: private,
+    let track = if is_opus {
+        // Raw total duration: sum of every packet's decoded samples.
+        let raw_frames = data
+            .packets
+            .iter()
+            .map(|packet| packet.frames)
+            .try_fold(0u64, u64::checked_add)
+            .ok_or(Error::Limit(LimitKind::Frames))?;
+        let pre_skip = u64::from(opus.pre_skip);
+        // RFC 7845 section 4.4: end trim keeps `granule - origin_granule`
+        // samples after the origin; padding is the rest of the last packet.
+        let origin = opus
+            .origin_granule
+            .ok_or_else(|| invalid("opus granule position", source.position()))?;
+        let keep = opus
+            .last_granule
+            .checked_sub(origin)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| invalid("opus granule position", source.position()))?;
+        let padding = raw_frames
+            .checked_sub(keep)
+            .ok_or_else(|| invalid("opus granule position", source.position()))?;
+        if raw_frames < keep {
+            return Err(invalid("opus granule position", source.position()));
+        }
+        options.limits.check_frames(keep)?;
+        let delay = u32::try_from(pre_skip).map_err(|_| Error::Limit(LimitKind::Frames))?;
+        let padding = u32::try_from(padding).map_err(|_| Error::Limit(LimitKind::Frames))?;
+        Track {
+            id: selected_serial.ok_or_else(|| invalid("ogg serial", 0))?,
+            codec: CodecId::Opus,
+            sample_rate: data.rate,
+            channels: data.channels,
+            channel_mask: 0,
+            timeline_origin: origin.checked_sub(i64::from(delay)).ok_or(Error::Invalid {
+                what: "opus granule position",
+                offset: 0,
+            })?,
+            frames: Some(raw_frames),
+            delay,
+            padding,
+            gapless: GaplessKind::Exact,
+            codec_private: private,
+        }
+    } else {
+        options.limits.check_frames(last_granule)?;
+        Track {
+            id: selected_serial.ok_or_else(|| invalid("ogg serial", 0))?,
+            codec: CodecId::Vorbis,
+            sample_rate: data.rate,
+            channels: data.channels,
+            channel_mask: 0,
+            timeline_origin: 0,
+            frames: Some(last_granule),
+            delay: 0,
+            padding: 0,
+            gapless: GaplessKind::Exact,
+            codec_private: private,
+        }
     };
     let mut tracks = Vec::new();
     try_reserve(&mut tracks, 1, LimitKind::Metadata)?;
@@ -845,7 +1282,7 @@ impl Demuxer for OggDemuxer {
         };
         let frames = u32::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
         out.track = self.tracks[0].id;
-        out.pts = i64::try_from(packet.pts).unwrap_or(i64::MAX);
+        out.pts = packet.pts;
         out.frames = frames;
         out.offset = packet.offset;
         out.data.clear();
@@ -861,11 +1298,15 @@ impl Demuxer for OggDemuxer {
         if track != self.tracks[0].id {
             return Err(Error::Unsupported("track"));
         }
-        let end = u64::try_from(frame.max(0)).map_err(|_| Error::Unsupported("track"))?
+        let end = u64::try_from(frame.max(0))
+            .map_err(|_| Error::Unsupported("track"))?
             .min(self.tracks[0].frames.unwrap_or(u64::MAX));
-        let covering = self
-            .packets
-            .partition_point(|packet| packet.pts.saturating_add(packet.frames) <= end);
+        let covering = self.packets.partition_point(|packet| {
+            packet
+                .pts
+                .saturating_add(i64::try_from(packet.frames).unwrap_or(i64::MAX))
+                <= end as i64
+        });
         // Vorbis overlap-add needs the packet immediately before the target packet. Decode it as
         // preroll after the reader resets the codec, then discard its output on the reader timeline.
         let index = covering
@@ -874,8 +1315,8 @@ impl Demuxer for OggDemuxer {
         self.next = index;
         let landing_frame = self.packets.get(index).map_or(0, |packet| packet.pts);
         Ok(SeekTo {
-            frame: i64::try_from(landing_frame).unwrap_or(i64::MAX),
-            preroll: end.saturating_sub(landing_frame),
+            frame: landing_frame,
+            preroll: end.saturating_sub(landing_frame.max(0) as u64),
         })
     }
 }
@@ -1329,7 +1770,7 @@ mod tests {
         .expect("stream");
         let seek = demuxer.seek(SERIAL, 130).expect("seek");
         assert!(seek.frame <= 130);
-        assert_eq!(seek.frame + seek.preroll, 130);
+        assert_eq!(seek.frame + i64::try_from(seek.preroll).unwrap(), 130);
         let mut packet = Packet::default();
         assert!(demuxer.next_packet(&mut packet).expect("preroll packet"));
         assert_eq!(packet.pts, seek.frame);

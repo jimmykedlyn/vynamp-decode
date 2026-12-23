@@ -195,26 +195,20 @@ impl Reader {
 
     /// Seeks to `frame` on the trimmed output timeline.
     pub fn seek(&mut self, frame: u64) -> Result<()> {
-        // Absolute coordinate of the requested output frame, checked (ADR-028).
-        let local = i64::try_from(frame).map_err(|_| Error::Limit(vynamp_decode_core::LimitKind::Frames))?;
+        // Absolute coordinate of the requested output frame. Values beyond i64::MAX
+        // are far past any real stream end; saturating keeps "seek past the end
+        // lands at the end" while the demuxer still clamps to its own total.
+        let local = i64::try_from(frame).unwrap_or(i64::MAX);
         let origin = self.track.timeline_origin;
         let target = origin
-            .checked_add(i64::from(self.track.delay))
-            .and_then(|value| value.checked_add(local))
-            .ok_or(Error::Invalid {
-                what: "seek overflow",
-                offset: 0,
-            })?;
+            .saturating_add(i64::from(self.track.delay))
+            .saturating_add(local);
         let to = self.demuxer.seek(self.track.id, target)?;
         self.decoder.reset();
         // The packets before the target are decoded only to warm the decoder up.
         let until = to
             .frame
-            .checked_add(i64::try_from(to.preroll).unwrap_or(i64::MAX))
-            .ok_or(Error::Invalid {
-                what: "seek overflow",
-                offset: 0,
-            })?;
+            .saturating_add(i64::try_from(to.preroll).unwrap_or(i64::MAX));
         self.decoder.set_preroll(until);
         // Local index where decoding resumes (before the delay trim), checked.
         let resume = until

@@ -188,7 +188,7 @@ fn fixed_stream(n: u64, tail: u32) -> Vec<u8> {
 
 const VAR_SIZES: [u32; 9] = [4096, 1000, 576, 192, 2048, 300, 100, 4096, 777];
 
-fn variable_stream(rounds: usize) -> (Vec<u8>, Vec<(i64, u32)>) {
+fn variable_stream(rounds: usize) -> (Vec<u8>, Vec<(u64, u32)>) {
     let mut frames = Vec::new();
     let mut spans = Vec::new();
     let mut pos = 0u64;
@@ -322,7 +322,7 @@ fn check_seeks(file: &[u8], label: &str) {
         assert_eq!(got, want, "{label} seek {t}");
         let mut p = Packet::default();
         let more = d.next_packet(&mut p).unwrap();
-        if t >= total {
+        if u64::try_from(t).unwrap_or(u64::MAX) >= total {
             assert!(!more, "{label} seek {t} must be at the end");
         } else {
             assert!(more, "{label} seek {t}");
@@ -356,16 +356,16 @@ fn packets_are_contiguous_and_complete() {
         assert_eq!(r, Ok(()), "{name}");
         assert!(ev.is_empty());
         assert!(pk.len() >= 4, "{name}");
-        let mut pts = 0;
+        let mut pts = 0i64;
         let mut off = first;
         for p in &pk {
             assert_eq!(p.pts, pts, "{name}");
             assert_eq!(p.offset, off, "{name}");
             assert_eq!(&p.data[..2], &[0xFF, 0xF8], "{name}");
-            pts += u64::from(p.frames);
+            pts += i64::from(p.frames);
             off += p.data.len() as u64;
         }
-        assert_eq!(pts, total, "{name}");
+        assert_eq!(u64::try_from(pts).unwrap(), total, "{name}");
         assert_eq!(off, file.len() as u64, "{name}");
         // Each frame passes its own CRC-16.
         for p in &pk {
@@ -503,7 +503,7 @@ fn bisection_reads_little_on_a_big_file_without_seektable() {
     ] {
         let got = d.seek(0, t).unwrap();
         assert_eq!(got.frame, exact, "{t}");
-        assert_eq!(got.preroll, t - exact);
+        assert_eq!(got.preroll, u64::try_from(t - exact).unwrap());
         let mut p = Packet::default();
         assert!(d.next_packet(&mut p).unwrap());
         assert_eq!(p.pts, exact);
@@ -558,7 +558,7 @@ fn unknown_total_decodes_to_eof_and_seeks() {
     assert!(ev.is_empty());
     assert_eq!(got, pk);
     let mut d = open(file, &strict());
-    let end = pk.last().map(|p| p.pts + u64::from(p.frames)).unwrap();
+    let end = pk.last().map(|p| p.pts + i64::from(p.frames)).unwrap();
     assert_eq!(
         d.seek(0, i64::MAX).unwrap(),
         SeekTo {
@@ -625,12 +625,12 @@ fn byte_flip_smoke_never_panics() {
                 let mut z = open(bad, &resilient());
                 let (pk, r, _) = read_all(&mut z);
                 assert_eq!(r, Ok(()), "{name} byte {i} mask {mask:#x}");
-                let mut pts = 0;
+                let mut pts = 0i64;
                 for p in &pk {
                     assert!(p.pts >= pts);
-                    pts = p.pts + u64::from(p.frames);
+                    pts = p.pts + i64::from(p.frames);
                 }
-                assert!(pts <= total + 4096);
+                assert!(u64::try_from(pts).unwrap() <= total + 4096);
             }
         }
     }
@@ -669,7 +669,7 @@ fn truncation_at_frame_boundaries() {
         let d = open(file.clone(), &strict());
         let total = d.stream_info().total_samples;
         let pk = clean(&file);
-        let ends: Vec<u64> = pk.iter().map(|p| p.pts + u64::from(p.frames)).collect();
+        let ends: Vec<i64> = pk.iter().map(|p| p.pts + i64::from(p.frames)).collect();
         for k in 0..pk.len() {
             let cut = pk[k].offset as usize;
             let pre = &pk[..k];
@@ -693,7 +693,7 @@ fn truncation_at_frame_boundaries() {
                 vec![Event::CorruptFrame {
                     pts: lost_from,
                     offset: cut as u64,
-                    frames: (total - lost_from) as u32
+                    frames: (total - u64::try_from(lost_from).unwrap()) as u32
                 }],
                 "{name} cut {k}"
             );
@@ -735,7 +735,7 @@ fn variable_block_size_stream() {
     assert!(ev.is_empty());
     assert_eq!(pk.len(), spans.len());
     for (p, (pts, size)) in pk.iter().zip(&spans) {
-        assert_eq!((p.pts, p.frames), (*pts, *size));
+        assert_eq!((p.pts, p.frames), (i64::try_from(*pts).unwrap(), *size));
     }
     let total = spans.iter().map(|s| u64::from(s.1)).sum::<u64>();
     check_seeks(&file, "variable");
@@ -1155,7 +1155,7 @@ fn header_without_a_valid_frame_does_not_justify_a_gap() {
     assert_eq!(r, Ok(()));
     assert_eq!(got.len(), 4);
     for (i, p) in got.iter().enumerate() {
-        assert_eq!(p.pts, i as u64 * 4096);
+        assert_eq!(p.pts, i64::from(i as u32) * 4096);
         assert_eq!(p.data, frames[i]);
     }
 }
@@ -1266,7 +1266,7 @@ fn bisection_ignores_fake_headers_inside_frame_bodies() {
 /// Like `variable_stream`, but in the pre-2007 layout: the blocking-strategy bit says
 /// "fixed" while the coded number is a sample number (RFC 9639 appendix B.1: such
 /// streams are recognised by `min_block != max_block` in STREAMINFO).
-fn legacy_variable_stream(rounds: usize) -> (Vec<u8>, Vec<(i64, u32)>) {
+fn legacy_variable_stream(rounds: usize) -> (Vec<u8>, Vec<(u64, u32)>) {
     let mut frames = Vec::new();
     let mut spans = Vec::new();
     let mut pos = 0u64;
@@ -1294,7 +1294,7 @@ fn legacy_variable_block_size_stream() {
     assert!(ev.is_empty());
     assert_eq!(pk.len(), spans.len());
     for (p, (pts, size)) in pk.iter().zip(&spans) {
-        assert_eq!((p.pts, p.frames), (*pts, *size));
+        assert_eq!((p.pts, p.frames), (i64::try_from(*pts).unwrap(), *size));
     }
     check_seeks(&file, "legacy variable");
     check_seeks(&with_seektable(&file, 4, 0), "legacy variable + table");
@@ -1418,7 +1418,7 @@ fn without_leading_frames(file: &[u8], skip: usize) -> (Vec<u8>, Vec<Pkt>) {
 #[test]
 fn a_stream_cut_at_a_frame_boundary_is_rebased_to_sample_zero() {
     let (file, pk) = without_leading_frames(&fixture("sine-16-stereo.flac"), 3);
-    let origin = pk[3].pts;
+    let origin = u64::try_from(pk[3].pts).unwrap();
     let total = pk.iter().map(|p| u64::from(p.frames)).sum::<u64>();
     for opts in [strict(), resilient()] {
         let mut d = open(file.clone(), &opts);
@@ -1431,7 +1431,7 @@ fn a_stream_cut_at_a_frame_boundary_is_rebased_to_sample_zero() {
         for (g, w) in got.iter().zip(&pk[3..]) {
             assert_eq!(
                 (g.pts, g.frames, &g.data),
-                (w.pts - origin, w.frames, &w.data)
+                (w.pts - i64::try_from(origin).unwrap(), w.frames, &w.data)
             );
         }
     }
@@ -1441,19 +1441,27 @@ fn a_stream_cut_at_a_frame_boundary_is_rebased_to_sample_zero() {
 fn seeking_works_in_the_rebased_timeline() {
     let (file, pk) = without_leading_frames(&fixture("sine-16-stereo.flac"), 3);
     let origin = pk[3].pts;
-    let total = pk.iter().map(|p| u64::from(p.frames)).sum::<u64>() - origin;
+    let total =
+        pk.iter().map(|p| u64::from(p.frames)).sum::<u64>() - u64::try_from(origin).unwrap();
     let mut d = open(file, &strict());
-    for t in [0, 1, total / 2, total - 1, 5, total / 3] {
+    for t in [
+        0i64,
+        1,
+        i64::try_from(total / 2).unwrap(),
+        i64::try_from(total - 1).unwrap(),
+        5,
+        i64::try_from(total / 3).unwrap(),
+    ] {
         let got = d.seek(0, t).unwrap();
         let p = pk[3..]
             .iter()
-            .find(|p| p.pts - origin <= t && t < p.pts - origin + u64::from(p.frames))
+            .find(|p| p.pts - origin <= t && t < p.pts - origin + i64::from(p.frames))
             .unwrap();
         assert_eq!(
             got,
             SeekTo {
                 frame: p.pts - origin,
-                preroll: t - (p.pts - origin)
+                preroll: u64::try_from(t - (p.pts - origin)).unwrap()
             }
         );
         let mut out = Packet::default();

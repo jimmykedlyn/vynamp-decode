@@ -254,7 +254,7 @@ fn decode_stream(rate: u32, channels: u16, data: &[u8]) -> Vec<f32> {
             }
         }
         at += h.frame_len;
-        pts += u64::from(h.samples);
+        pts += i64::from(h.samples);
     }
     pcm
 }

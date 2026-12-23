@@ -128,7 +128,12 @@ impl MpegDecoder {
     /// clears the filterbank history.
     fn silence(&mut self, pts: i64, frames: u32, out: &mut AudioBuffer) -> Result<()> {
         let frames = frames.min(MAX_FRAMES);
-        if pts >= 0 && u64::try_from(pts).unwrap_or(0).saturating_add(u64::from(frames)) > self.max_frames {
+        if pts >= 0
+            && u64::try_from(pts)
+                .unwrap_or(0)
+                .saturating_add(u64::from(frames))
+                > self.max_frames
+        {
             return Err(Error::Limit(vynamp_decode_core::LimitKind::Frames));
         }
         out.reset(SampleFormat::F32, self.channels, frames as usize)?;

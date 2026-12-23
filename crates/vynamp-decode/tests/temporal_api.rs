@@ -111,7 +111,10 @@ impl Decoder for SignedDecoder {
     }
 }
 
-fn signed_open(mut src: Box<dyn Source>, _: &vynamp_decode_core::Options) -> Result<Box<dyn Demuxer>> {
+fn signed_open(
+    mut src: Box<dyn Source>,
+    _: &vynamp_decode_core::Options,
+) -> Result<Box<dyn Demuxer>> {
     let mut magic = [0u8; 4];
     let len = src.read(&mut magic)?;
     let origin = if len >= 3 && magic[2] == b'0' {

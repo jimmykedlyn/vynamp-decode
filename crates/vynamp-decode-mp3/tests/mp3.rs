@@ -331,14 +331,12 @@ fn missing_reservoir_data_outside_the_preroll_is_damage() {
     for fx in [&FIXTURES[0], &FIXTURES[9], &FIXTURES[14]] {
         let data = fixture(&format!("{}.mp3", fx.name));
         let frames = split_frames(&data);
-        let spf = u64::from(
-            parse_header(frames[0].1[..4].try_into().unwrap())
-                .unwrap()
-                .samples,
-        );
+        let spf = parse_header(frames[0].1[..4].try_into().unwrap())
+            .unwrap()
+            .samples;
         let k = first_with_reservoir(&frames, 3);
         let (offset, f) = frames[k];
-        let pts = k as i64 * i64::from(spf);
+        let pts = i64::from(k as u32) * i64::from(spf);
         let mut out = AudioBuffer::new();
 
         // Strict: an error at the frame.
@@ -358,7 +356,7 @@ fn missing_reservoir_data_outside_the_preroll_is_damage() {
         // Resilient: the frame's worth of silence and one event.
         let mut d = dec(fx.rate, fx.channels, Mode::Resilient);
         d.decode(&packet_of(f, offset, pts), &mut out).unwrap();
-        assert_eq!(out.frames() as u64, spf);
+        assert_eq!(u32::try_from(out.frames()).unwrap(), spf);
         for c in 0..usize::from(fx.channels) {
             assert!(out.plane_f32(c).unwrap().iter().all(|&v| v == 0.0));
         }
@@ -369,7 +367,7 @@ fn missing_reservoir_data_outside_the_preroll_is_damage() {
             vec![Event::CorruptFrame {
                 pts,
                 offset,
-                frames: spf as u32
+                frames: spf
             }],
             "{}",
             fx.name

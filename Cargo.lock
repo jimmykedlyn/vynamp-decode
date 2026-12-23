@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vynamp-decode-opus"
+version = "0.0.0"
+dependencies = [
+ "vynamp-decode-core",
+]
+
+[[package]]
 name = "vynamp-decode-pcm"
 version = "0.0.0"
 dependencies = [
