@@ -1,15 +1,19 @@
-# TASK-E01-14 — Opus SILK + modo híbrido
+# TASK-E01-14 — Validação Opus SILK/híbrido e repin
 
-> Gerado pelo fatiamento de `TASK-E01-07` em 2026-11-22. Os campos de estado vêm do
-> backlog e não devem ser editados aqui. A coluna `Then` é o requisito aprovado,
-> copiado literal do backlog; `Given` e `When` foram autorados na execução.
+> Gerado pelo fatiamento de `TASK-E01-07` em 2026-11-22 e reescrito pela emenda da
+> [ADR-029](../../../adr/ADR-029-opus-via-symphonia.md) do umbrella em 2026-12-22: com
+> o decoder Opus via adapter symphonia (TASK-E01-13), SILK-only e híbrido passam a ser
+> cobertos pelo mesmo decoder, e esta TASK vira **validação/repin**, não implementação
+> de codec. Os campos de estado vêm do backlog e não devem ser editados aqui. A
+> coluna `Then` é o requisito aprovado, copiado literal do backlog; `Given` e `When`
+> foram autorados na execução.
 
 | Campo | Valor |
 |---|---|
 | ID | `TASK-E01-14` |
 | Módulo dono | `vynamp-decode` |
 | Repo | `jimmykedlyn/vynamp-decode` |
-| REQ coberto | `REQ-E01-14` (`DECODE-REQ-46-OPUS-SILK` em `specs/formatos.md` §4) |
+| REQ coberto | `REQ-E01-14` (`DECODE-REQ-46-OPUS-SILK` em `specs/formatos.md` §4, com a emenda ADR-029) |
 | Critérios da spec | `specs/formatos.md` §5 — `DECODE-AC-57` (autorado, não aprovado) |
 | Fase | M2 |
 | Prioridade | P0 |
@@ -18,49 +22,60 @@
 | Bloqueia | `TASK-E01-07` |
 | Modelo executor | Opus — áudio/RT, concorrência, segurança ou release |
 | Esforço | 2–5 dias úteis |
-| Risco | médio |
+| Risco | baixo |
 
 ## Entrega
 
-Adapter Opus SILK e modo híbrido em Ogg.
+Validação/repin: gerar as fixtures do DECODE-AC-57 (SILK-only e híbrido), validar TOC configs 0–11/12–15, SNR >= 80 dB, `frames()` e seek contra a saída do adapter symphonia entregue pela TASK-E01-13, registrar a cobertura do symphonia e fazer o repin do submódulo no umbrella.
 
 ## Boundary
 
-- **Não** cobre Opus CELT-only fullband. Este é `TASK-E01-13`, de que esta TASK depende para compartilhar a infraestrutura de Opus.
-- **Não** define política de pre-skip, end trim ou timeline Opus. A E01-13 fixa a semântica temporal comum e a política Opus/Ogg nas ADR-027/028 e specs integradas; E01-14 as consome para seu decoder SILK/híbrido. O tratamento de `output_gain` e o restante de seu escopo próprio permanecem conforme sua spec aprovada.
-- **Não** faz encoding nem prova a regra de não anunciá-lo. Essa regra é o `DECODE-REQ-59`, que `specs/formatos.md` §4 dá à `TASK-E01-07`; aqui o codec é registrado só para decode, e a prova fica com a dona.
-- **Não** implementa parser Ogg separado nem decoder CELT; consome o demuxer compartilhado e o contrato temporal entregues por TASK-E01-13, que esta TASK depende.
+- **Não implementa codec.** SILK-only e híbrido já são decodificados pelo symphonia no
+  adapter da TASK-E01-13; esta TASK valida essa cobertura contra o oráculo FFmpeg e
+  registra o resultado.
+- **Não** define política de pre-skip, end trim ou timeline Opus; consome a semântica
+  fixada pela E01-13 (ADR-028 e specs integradas).
+- **Não** faz encoding nem prova a regra de não anunciá-lo (`DECODE-REQ-59`, dona
+  `TASK-E01-07`).
+- **Não** implementa parser Ogg separado; consome o demuxer compartilhado.
+- O repin do submódulo no umbrella é PR próprio do umbrella, apontando para o merge
+  commit, conforme o contrato de `AGENTS.md`.
 
 ## Antes de começar
 
-- [ ] Spec do módulo aprovada e o critério de aceite citado já existe nela
-- [ ] Worktree própria criada (`cargo xtask repo worktree task-e01-14-claude-<slug>`)
-- [ ] Fixtures/hardware necessários disponíveis ou limitação registrada
-- [ ] Nenhuma TASK em execução tocando os mesmos arquivos
+- [ ] TASK-E01-13 integrada (adapter symphonia entregue e AC-56 passando).
+- [ ] Spec do módulo aprovada e o critério de aceite citado já existe nela.
+- [ ] Worktree própria criada pelo fluxo de `AGENTS.md`.
+- [ ] FFmpeg fixado disponível para gerar fixtures e referência.
 
 ## Critérios de aceite
 
+A aceitação autoritativa, copiada do `tasks/backlog.json` do umbrella, é:
+
+> todo pacote do arquivo SILK-only tem config de TOC entre 0 e 11 e todo pacote do arquivo híbrido tem config de TOC entre 12 e 15; SNR >= 80 dB contra a referência FFmpeg fixada (tolerância explícita, menor que CELT pelo codec); `frames()` devolve a contagem bruta do manifesto; seek para o frame da metade cai no slice esperado; o submódulo `vynamp-decode` com esta validação está repinado no umbrella pelo merge commit
+
 | ID | Given | When | Then |
 |---|---|---|---|
-| `TASK-E01-14-AC-1` | um Opus SILK-only e um Opus híbrido em Ogg em `tests/fixtures/modern/opus-silk/`, gerados pelo FFmpeg fixado a partir da mesma origem mono de banda larga com semente fixa (`-f lavfi -i "anoisesrc=color=pink:amplitude=0.3:duration=5:sample_rate=48000:seed=42,volume='0.5+0.5*sin(2*PI*4*t)':eval=frame"`, ruído rosa de 5 s modulado em amplitude a 4 Hz; um tom puro não serve, porque o libopus troca para CELT) e com `-fflags +bitexact -serial_offset 0`, para que cada geração saia byte a byte igual: o SILK-only com `-ac 1 -ar 16000 -c:a libopus -application voip -b:a 16k`, o híbrido com `-ac 1 -c:a libopus -application voip -b:a 18k` (48 kHz fullband, bitrate baixo; 18k fica no meio da faixa de 14k a 22k em que todo pacote saiu híbrido na medição, e a 24k já apareceram pacotes CELT config 31 misturados); cada um listado no `MANIFEST.txt` do diretório com sha256, taxa, canais e frames, e com decode de referência do mesmo FFmpeg | o byte de TOC de cada pacote de áudio dos dois arquivos é lido do Ogg (RFC 6716 §3.1, os 5 bits altos dão o config), e depois cada arquivo é decodificado e o PCM é comparado contra o WAV de referência correspondente | todo pacote do arquivo SILK-only tem config de TOC entre 0 e 11 e todo pacote do arquivo híbrido tem config de TOC entre 12 e 15; SNR >= 80 dB contra a referência (tolerância explícita, menor que CELT pelo codec); `frames()` devolve a contagem bruta do manifesto; seek para o frame da metade cai no slice esperado |
+| `TASK-E01-14-AC-1` | um Opus SILK-only e um Opus híbrido em Ogg em `tests/fixtures/modern/opus-silk/`, gerados pelo FFmpeg fixado a partir da mesma origem mono de banda larga com semente fixa (ruído rosa de 5 s modulado em amplitude a 4 Hz; um tom puro não serve, porque o libopus troca para CELT) e com `-fflags +bitexact -serial_offset 0`, listados no `MANIFEST.txt` com sha256, taxa, canais e frames, e com decode de referência do mesmo FFmpeg | o byte de TOC de cada pacote de áudio é lido do Ogg (RFC 6716 §3.1) e cada arquivo é decodificado pelo adapter symphonia; o PCM é comparado contra o WAV de referência; `Reader::seek` recebe o frame da metade | todo pacote do arquivo SILK-only tem config de TOC entre 0 e 11 e todo pacote do arquivo híbrido tem config de TOC entre 12 e 15; SNR >= 80 dB contra a referência; `frames()` devolve a contagem bruta do manifesto; seek para o frame da metade cai no slice esperado |
+| `TASK-E01-14-AC-2` | a validação acima aprovada no `develop` do `vynamp-decode` | o umbrella é repinado para o merge commit do PR desta validação | o gitlink de `libs/decode` no umbrella aponta para o merge commit; o CI do PR de repin passa |
 
 ## Verificação
 
 | Item | Comando / fixture | Evidência esperada |
 |---|---|---|
-| Teste automatizado | `cargo test -p vynamp-decode --test opus_silk_hybrid --locked` (arquivo `crates/vynamp-decode/tests/opus_silk_hybrid.rs`, só desta TASK) | verde no CI Gate |
-| Geração de fixture | `pwsh tools/fixtures/generate-opus-silk.ps1` com o `$env:FFMPEG` (script próprio desta TASK, criado por ela; não toca `tools/fixtures/generate.ps1` nem o diretório de outra TASK) | escreve só `tests/fixtures/modern/opus-silk/` e o `MANIFEST.txt` dele, com o comando exato de cada arquivo; rodar duas vezes deixa os mesmos arquivos |
-| Oráculo independente | WAV de referência gerado pelo mesmo FFmpeg fixado, não pela implementação sob teste; o modo de cada pacote é lido do TOC (RFC 6716 §3.1), não do que o adapter diz ter decodificado | comparação SNR contra fonte externa e contagem de config de TOC por arquivo; sem o TOC, um híbrido que saiu SILK-only passaria pelo mesmo SNR |
+| Teste automatizado | `cargo test -p vynamp-decode --test opus_silk_hybrid --locked` | verde no CI Gate |
+| Geração de fixture | script próprio desta TASK com o FFmpeg fixado (não toca o diretório de outra TASK) | escreve só `tests/fixtures/modern/opus-silk/` e o `MANIFEST.txt` dele, com o comando exato de cada arquivo; rodar duas vezes deixa os mesmos arquivos |
+| Oráculo independente | WAV de referência gerado pelo mesmo FFmpeg fixado, não pela implementação sob teste; o modo de cada pacote é lido do TOC, não do que o adapter diz ter decodificado | comparação SNR contra fonte externa e contagem de config de TOC por arquivo |
+| Repin | PR do umbrella apontando `libs/decode` para o merge commit | CI do umbrella verde; TASK marcada `Integrada` |
 
 ## DoD — pronto para review
 
-- [ ] Todos os critérios de aceite com evidência
-- [ ] `cargo fmt --check` e `cargo clippy --all-targets -- -D warnings` limpos
-- [ ] `cargo test` verde; testes ignorados listados com motivo
-- [ ] Spec do módulo atualizada se a implementação revelou algo novo
-- [ ] `backlog.json` com o estado correto
-- [ ] Revisão feita por contexto limpo, não pelo implementador
-- [ ] PR aberto com template preenchido; CI Gate verde no SHA final
+- [ ] Todos os critérios de aceite com evidência.
+- [ ] `cargo fmt --check` e `cargo clippy --all-targets -- -D warnings` limpos.
+- [ ] `cargo test` verde; testes ignorados listados com motivo.
+- [ ] Cobertura do symphonia para SILK/híbrido registrada (config de TOC por arquivo).
+- [ ] Revisão feita por contexto limpo, não pelo implementador.
+- [ ] PR aberto com template preenchido; CI Gate verde no SHA final.
 
 ## Notas de execução
 
