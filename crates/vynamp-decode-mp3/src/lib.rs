@@ -76,7 +76,7 @@ pub struct MpegDecoder {
     pcm: Box<[[f32; MAX_SAMPLES]; 2]>,
     events: Vec<Event>,
     /// End of the announced seek preroll (see [`Decoder::set_preroll`]).
-    preroll_until: Option<u64>,
+    preroll_until: Option<i64>,
     /// No Layer III frame was decoded since the start, the last reset or the last gap.
     fresh: bool,
     /// The fresh state follows a gap of lost frames.
@@ -126,9 +126,9 @@ impl MpegDecoder {
 
     /// Fills `out` with `frames` frames of silence (clamped to the largest frame) and
     /// clears the filterbank history.
-    fn silence(&mut self, pts: u64, frames: u32, out: &mut AudioBuffer) -> Result<()> {
+    fn silence(&mut self, pts: i64, frames: u32, out: &mut AudioBuffer) -> Result<()> {
         let frames = frames.min(MAX_FRAMES);
-        if pts.saturating_add(u64::from(frames)) > self.max_frames {
+        if pts >= 0 && u64::try_from(pts).unwrap_or(0).saturating_add(u64::from(frames)) > self.max_frames {
             return Err(Error::Limit(vynamp_decode_core::LimitKind::Frames));
         }
         out.reset(SampleFormat::F32, self.channels, frames as usize)?;
@@ -195,7 +195,7 @@ impl MpegDecoder {
             layer2::SAMPLES
         };
         self.check_reservoir(packet, frames)?;
-        self.max_frames_check(packet.pts, frames)?;
+        self.max_frames_check(packet.pts.max(0) as u64, frames)?;
         out.reset(SampleFormat::F32, self.channels, frames)?;
         for c in 0..usize::from(self.channels) {
             if let Some(p) = out.plane_f32_mut(c) {
@@ -214,7 +214,7 @@ impl MpegDecoder {
         let starved = l3.starved();
         if self.fresh {
             self.fresh = false;
-            self.lead_in = starved && (packet.pts == 0 || self.after_gap);
+            self.lead_in = starved && (packet.pts <= 0 || self.after_gap);
             self.after_gap = false;
         }
         if !starved {
@@ -222,7 +222,7 @@ impl MpegDecoder {
         }
         let in_preroll = self
             .preroll_until
-            .is_some_and(|until| packet.pts.saturating_add(frames as u64) <= until);
+            .is_some_and(|until| packet.pts.saturating_add(i64::from(frames as u32)) <= until);
         let in_lead_in = self.lead_in && l3.reservoir_before() < MAX_RESERVOIR_REACH;
         if in_preroll || in_lead_in {
             Ok(())
@@ -289,7 +289,7 @@ impl Decoder for MpegDecoder {
         self.lead_in = false;
     }
 
-    fn set_preroll(&mut self, until: u64) {
+    fn set_preroll(&mut self, until: i64) {
         self.preroll_until = Some(until);
     }
 

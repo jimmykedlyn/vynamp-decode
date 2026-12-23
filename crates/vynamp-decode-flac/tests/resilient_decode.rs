@@ -57,7 +57,7 @@ fn corrupt_body(file: &[u8], idx: usize) -> Vec<u8> {
 }
 
 struct Run {
-    frames: Vec<(u64, usize, bool)>,
+    frames: Vec<(i64, usize, bool)>,
     err: Option<Error>,
     events: Vec<Event>,
 }
@@ -131,7 +131,7 @@ fn resilient_replaces_a_bad_body_by_silence_and_continues() {
     ));
 }
 
-fn silence_packet(pts: u64, frames: u32) -> Packet {
+fn silence_packet(pts: i64, frames: u32) -> Packet {
     Packet {
         pts,
         frames,

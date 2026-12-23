@@ -403,6 +403,7 @@ pub fn open_mp4(mut src: Box<dyn Source>, opts: &Options) -> Result<Mp4Demuxer> 
         sample_rate: rate,
         channels,
         channel_mask: 0,
+        timeline_origin: 0,
         frames: Some(total),
         delay: 0,
         padding: 0,
@@ -469,22 +470,23 @@ impl Demuxer for Mp4Demuxer {
             }
         }
         out.track = self.tracks[0].id;
-        out.pts = s.pts;
+        out.pts = i64::try_from(s.pts).unwrap_or(i64::MAX);
         out.frames = s.duration;
         out.offset = s.offset;
         self.next += 1;
         Ok(true)
     }
 
-    fn seek(&mut self, track: u32, frame: u64) -> Result<SeekTo> {
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo> {
         if track != self.tracks[0].id {
             return Err(Error::Unsupported("track"));
         }
         let total = self.total();
+        let frame = u64::try_from(frame.max(0)).map_err(|_| Error::Unsupported("track"))?;
         if frame >= total {
             self.next = self.samples.len();
             return Ok(SeekTo {
-                frame: total,
+                frame: i64::try_from(total).unwrap_or(i64::MAX),
                 preroll: 0,
             });
         }
@@ -494,7 +496,7 @@ impl Demuxer for Mp4Demuxer {
         self.next = i;
         let start = self.samples[i].pts;
         Ok(SeekTo {
-            frame: start,
+            frame: i64::try_from(start).unwrap_or(i64::MAX),
             preroll: frame - start,
         })
     }

@@ -816,6 +816,7 @@ pub fn open_ogg(mut source: Box<dyn Source>, options: &Options) -> Result<OggDem
         sample_rate: data.rate,
         channels: data.channels,
         channel_mask: 0,
+        timeline_origin: 0,
         frames: Some(last_granule),
         delay: 0,
         padding: 0,
@@ -844,7 +845,7 @@ impl Demuxer for OggDemuxer {
         };
         let frames = u32::try_from(packet.frames).map_err(|_| Error::Limit(LimitKind::Frames))?;
         out.track = self.tracks[0].id;
-        out.pts = packet.pts;
+        out.pts = i64::try_from(packet.pts).unwrap_or(i64::MAX);
         out.frames = frames;
         out.offset = packet.offset;
         out.data.clear();
@@ -856,11 +857,12 @@ impl Demuxer for OggDemuxer {
         Ok(true)
     }
 
-    fn seek(&mut self, track: u32, frame: u64) -> Result<SeekTo> {
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo> {
         if track != self.tracks[0].id {
             return Err(Error::Unsupported("track"));
         }
-        let end = frame.min(self.tracks[0].frames.unwrap_or(frame));
+        let end = u64::try_from(frame.max(0)).map_err(|_| Error::Unsupported("track"))?
+            .min(self.tracks[0].frames.unwrap_or(u64::MAX));
         let covering = self
             .packets
             .partition_point(|packet| packet.pts.saturating_add(packet.frames) <= end);
@@ -872,7 +874,7 @@ impl Demuxer for OggDemuxer {
         self.next = index;
         let landing_frame = self.packets.get(index).map_or(0, |packet| packet.pts);
         Ok(SeekTo {
-            frame: landing_frame,
+            frame: i64::try_from(landing_frame).unwrap_or(i64::MAX),
             preroll: end.saturating_sub(landing_frame),
         })
     }

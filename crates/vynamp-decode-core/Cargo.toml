@@ -9,3 +9,5 @@ description = "Core types for vynamp-decode: errors, limits, sources, audio buff
 
 [lints]
 workspace = true
+
+[dependencies]

@@ -327,8 +327,8 @@ fn layer_one_seeks_give_exactly_the_samples_of_a_full_decode() {
         }
         targets.extend([0, 5, 383]);
         for target in targets {
-            let to = demux.seek(0, target).unwrap();
-            assert_eq!(to.frame + to.preroll, target);
+            let to = demux.seek(0, target as i64).unwrap();
+            assert_eq!(u64::try_from(to.frame).unwrap_or(0) + to.preroll, target);
             d.reset();
             let got = decode_rest(&mut demux, &mut d);
             for (c, (g, f)) in got.iter().zip(&full).enumerate() {

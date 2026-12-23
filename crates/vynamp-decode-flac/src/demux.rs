@@ -405,7 +405,7 @@ impl FlacDemuxer {
             self.eof = true;
             if !self.strict() {
                 self.event(Event::CorruptFrame {
-                    pts,
+                    pts: i64::try_from(pts.saturating_sub(self.origin)).unwrap_or(i64::MAX),
                     offset: at,
                     frames: 0,
                 });
@@ -423,7 +423,7 @@ impl FlacDemuxer {
             {
                 let pts = self.next_pts;
                 self.event(Event::CorruptFrame {
-                    pts,
+                    pts: i64::try_from(pts.saturating_sub(self.origin)).unwrap_or(i64::MAX),
                     offset,
                     frames: 0,
                 });
@@ -439,7 +439,7 @@ impl FlacDemuxer {
             let frames = u32::try_from(total - self.next_pts).unwrap_or(u32::MAX);
             let pts = self.next_pts;
             self.event(Event::CorruptFrame {
-                pts,
+                pts: Self::to_pts(pts, self.origin),
                 offset,
                 frames,
             });
@@ -453,7 +453,7 @@ impl FlacDemuxer {
     fn silence(&mut self, out: &mut Packet, pts: u64, frames: u32, offset: u64) {
         self.silence_packet(out, pts, frames, offset);
         self.event(Event::CorruptFrame {
-            pts,
+            pts: i64::try_from(pts.saturating_sub(self.origin)).unwrap_or(i64::MAX),
             offset,
             frames,
         });
@@ -461,7 +461,7 @@ impl FlacDemuxer {
 
     fn silence_packet(&self, out: &mut Packet, pts: u64, frames: u32, offset: u64) {
         out.track = 0;
-        out.pts = pts;
+        out.pts = i64::try_from(pts.saturating_sub(self.origin)).unwrap_or(i64::MAX);
         out.frames = frames;
         out.offset = offset;
         out.data.clear();
@@ -537,6 +537,11 @@ impl FlacDemuxer {
     }
 
     /// Where to start scanning for `target`: a verified seek point, else bisection.
+    /// Converts a raw sample number to the demuxer's signed timeline.
+    fn to_pts(sample: u64, origin: u64) -> i64 {
+        i64::try_from(sample.saturating_sub(origin)).unwrap_or(i64::MAX)
+    }
+
     fn seek_start(&mut self, target: u64) -> Result<(u64, u64)> {
         if target == 0 {
             return Ok((self.first_frame, 0));
@@ -589,7 +594,7 @@ impl FlacDemuxer {
                 let Some(h) = self.sync_head()? else {
                     self.done = true;
                     return Ok(SeekTo {
-                        frame: self.next_pts,
+                        frame: Self::to_pts(self.next_pts, self.origin),
                         preroll: 0,
                     });
                 };
@@ -603,7 +608,7 @@ impl FlacDemuxer {
                     }
                     self.next_pts = h.first_sample;
                     return Ok(SeekTo {
-                        frame: h.first_sample,
+                        frame: Self::to_pts(h.first_sample, self.origin),
                         preroll: 0,
                     });
                 }
@@ -611,7 +616,7 @@ impl FlacDemuxer {
                 if target < end_pts {
                     self.next_pts = h.first_sample;
                     return Ok(SeekTo {
-                        frame: h.first_sample,
+                        frame: Self::to_pts(h.first_sample, self.origin),
                         preroll: target - h.first_sample,
                     });
                 }
@@ -771,6 +776,7 @@ pub fn open_flac(mut src: Box<dyn Source>, opts: &Options) -> Result<FlacDemuxer
         sample_rate: info.sample_rate,
         channels: u16::from(info.channels),
         channel_mask: 0,
+        timeline_origin: 0,
         frames,
         delay: 0,
         padding: 0,
@@ -863,7 +869,7 @@ impl Demuxer for FlacDemuxer {
                     let cap = GAP_FILL_BLOCKS * u64::from(self.info.max_block);
                     let fill = gap.min(room).min(cap);
                     self.event(Event::CorruptFrame {
-                        pts: self.next_pts,
+                        pts: Self::to_pts(self.next_pts, self.origin),
                         offset: self.last_end,
                         frames: u32::try_from(gap).unwrap_or(u32::MAX),
                     });
@@ -880,7 +886,7 @@ impl Demuxer for FlacDemuxer {
                 let next = self.next_pts;
                 self.consume_frame(&loc, next);
                 self.event(Event::CorruptFrame {
-                    pts: h.first_sample,
+                    pts: Self::to_pts(h.first_sample, self.origin),
                     offset,
                     frames: h.block_size,
                 });
@@ -893,7 +899,7 @@ impl Demuxer for FlacDemuxer {
                 }
                 // Resilient: the stream ends where the frame limit is exceeded.
                 self.event(Event::CorruptFrame {
-                    pts: h.first_sample,
+                    pts: Self::to_pts(h.first_sample, self.origin),
                     offset,
                     frames: h.block_size,
                 });
@@ -931,7 +937,7 @@ impl Demuxer for FlacDemuxer {
             {
                 // Unparseable bytes were skipped but no samples are missing.
                 self.event(Event::CorruptFrame {
-                    pts: self.next_pts,
+                    pts: Self::to_pts(self.next_pts, self.origin),
                     offset: from,
                     frames: 0,
                 });
@@ -947,7 +953,8 @@ impl Demuxer for FlacDemuxer {
             } else {
                 self.blocking.get_or_insert(h.blocking_variable);
                 out.track = 0;
-                out.pts = h.first_sample;
+                out.pts = i64::try_from(h.first_sample.saturating_sub(self.origin))
+                    .unwrap_or(i64::MAX);
                 out.frames = h.block_size;
                 out.offset = offset;
                 out.data.clear();
@@ -959,11 +966,12 @@ impl Demuxer for FlacDemuxer {
         }
     }
 
-    fn seek(&mut self, track: u32, frame: u64) -> Result<SeekTo> {
+    fn seek(&mut self, track: u32, frame: i64) -> Result<SeekTo> {
         self.opts.cancel.check()?;
         if track != 0 {
             return Err(Error::Unsupported("track"));
         }
+        let frame = u64::try_from(frame.max(0)).unwrap_or(self.info.total_samples);
         let total = self.info.total_samples;
         // The declared total bounds seeks in Strict mode only: Resilient mode delivers
         // samples beyond a wrong total, so it has to look.
@@ -978,7 +986,7 @@ impl Demuxer for FlacDemuxer {
             self.done = true;
             self.next_pts = total;
             return Ok(SeekTo {
-                frame: total,
+                frame: Self::to_pts(total, self.origin),
                 preroll: 0,
             });
         }

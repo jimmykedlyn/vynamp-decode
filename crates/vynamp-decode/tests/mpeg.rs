@@ -507,7 +507,7 @@ fn a_frame_with_impossible_side_information_is_an_error_or_silence() {
     assert_eq!(
         r.take_events(),
         vec![Event::CorruptFrame {
-            pts: n as u64 * 1152,
+            pts: (n as i64) * 1152,
             offset: off as u64,
             frames: 1152
         }]

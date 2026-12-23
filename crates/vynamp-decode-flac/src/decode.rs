@@ -155,10 +155,12 @@ impl FlacDecoder {
 
     /// Fills `out` with silence for `frames` frames starting at `pts`, after clamping
     /// the count to the maximum block size and checking the frame limit.
-    fn silence(&self, pts: u64, frames: u32, out: &mut AudioBuffer) -> Result<()> {
+    fn silence(&self, pts: i64, frames: u32, out: &mut AudioBuffer) -> Result<()> {
         let frames = frames.min(u32::from(self.info.max_block));
-        self.limits
-            .check_frames(pts.saturating_add(u64::from(frames)))?;
+        if pts >= 0 {
+            self.limits
+                .check_frames(u64::try_from(pts).unwrap_or(0).saturating_add(u64::from(frames)))?;
+        }
         out.reset(self.format, self.channels, frames as usize)?;
         for c in 0..usize::from(self.channels) {
             match self.format {

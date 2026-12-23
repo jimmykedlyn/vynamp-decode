@@ -25,6 +25,7 @@ fn track(codec_private: Vec<u8>, channels: u16) -> Track {
         sample_rate: 48_000,
         channels,
         channel_mask: 0,
+        timeline_origin: 0,
         frames: None,
         delay: 0,
         padding: 0,

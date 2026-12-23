@@ -105,7 +105,7 @@ mod pcm_decoding {
 
     struct Synth {
         tracks: Vec<Track>,
-        next: u64,
+        next: i64,
     }
 
     impl Synth {
@@ -123,6 +123,7 @@ mod pcm_decoding {
                     sample_rate: 8000,
                     channels: 1,
                     channel_mask: 0,
+                    timeline_origin: 0,
                     frames,
                     delay,
                     padding,
@@ -139,27 +140,27 @@ mod pcm_decoding {
             &self.tracks
         }
         fn next_packet(&mut self, out: &mut Packet) -> Result<bool> {
-            if self.next >= TOTAL {
+            if self.next >= TOTAL as i64 {
                 return Ok(false);
             }
-            let n = PK.min(TOTAL - self.next);
+            let n = PK.min((TOTAL as i64 - self.next) as u64);
             out.track = 0;
             out.pts = self.next;
             out.frames = n as u32;
             out.data.clear();
-            for f in self.next..self.next + n {
+            for f in self.next..self.next + n as i64 {
                 out.data.extend((f as i16).to_le_bytes());
             }
-            self.next += n;
+            self.next += n as i64;
             Ok(true)
         }
-        fn seek(&mut self, _track: u32, frame: u64) -> Result<SeekTo> {
+        fn seek(&mut self, _track: u32, frame: i64) -> Result<SeekTo> {
             // Land on a packet boundary at or before the target, to force preroll.
-            let start = frame / PK * PK;
+            let start = ((frame.max(0) as u64) / PK * PK) as i64;
             self.next = start;
             Ok(SeekTo {
                 frame: start,
-                preroll: frame - start,
+                preroll: (frame - start).max(0) as u64,
             })
         }
     }
@@ -279,7 +280,7 @@ mod pcm_decoding {
             out.reset(SampleFormat::I16, 1, n)?;
             let plane = out.plane_i16_mut(0).unwrap();
             for (i, v) in plane.iter_mut().enumerate() {
-                *v = (p.pts + i as u64) as i16;
+                *v = (p.pts + i as i64) as i16;
             }
             Ok(())
         }
@@ -394,7 +395,7 @@ mod pcm_decoding {
                 Ok(false)
             }
         }
-        fn seek(&mut self, _: u32, frame: u64) -> Result<SeekTo> {
+        fn seek(&mut self, _: u32, frame: i64) -> Result<SeekTo> {
             Ok(SeekTo { frame, preroll: 0 })
         }
         fn drain_events(&mut self, out: &mut Vec<Event>) {

@@ -164,7 +164,17 @@ impl Reader {
             self.decoder.decode(&self.packet, out)?;
             // The demuxer timeline is authoritative: a packet that decoded to
             // fewer (or more) frames than it covers must not shift later ones.
-            self.pos = self.packet.pts;
+            // `packet.pts` is an absolute coordinate; the local index follows,
+            // with checked conversion (ADR-028).
+            self.pos = self
+                .packet
+                .pts
+                .checked_sub(self.track.timeline_origin)
+                .and_then(|local| u64::try_from(local).ok())
+                .ok_or(Error::Invalid {
+                    what: "packet before track origin",
+                    offset: self.packet.offset,
+                })?;
             let start = self.pos;
             let n = out.frames() as u64;
             self.pos = start.saturating_add(n);
@@ -185,27 +195,44 @@ impl Reader {
 
     /// Seeks to `frame` on the trimmed output timeline.
     pub fn seek(&mut self, frame: u64) -> Result<()> {
-        let target = frame.saturating_add(u64::from(self.track.delay));
+        // Absolute coordinate of the requested output frame, checked (ADR-028).
+        let local = i64::try_from(frame).map_err(|_| Error::Limit(vynamp_decode_core::LimitKind::Frames))?;
+        let origin = self.track.timeline_origin;
+        let target = origin
+            .checked_add(i64::from(self.track.delay))
+            .and_then(|value| value.checked_add(local))
+            .ok_or(Error::Invalid {
+                what: "seek overflow",
+                offset: 0,
+            })?;
         let to = self.demuxer.seek(self.track.id, target)?;
         self.decoder.reset();
         // The packets before the target are decoded only to warm the decoder up.
-        self.decoder
-            .set_preroll(to.frame.saturating_add(to.preroll));
-        self.pos = to.frame;
+        let until = to
+            .frame
+            .checked_add(i64::try_from(to.preroll).unwrap_or(i64::MAX))
+            .ok_or(Error::Invalid {
+                what: "seek overflow",
+                offset: 0,
+            })?;
+        self.decoder.set_preroll(until);
+        // Local index where decoding resumes (before the delay trim), checked.
+        let resume = until
+            .checked_sub(origin)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(Error::Invalid {
+                what: "seek before track origin",
+                offset: 0,
+            })?;
+        self.pos = resume;
         // The position follows where the demuxer actually landed (a seek past the end
         // lands at the end), mapped to the output timeline.
-        let landed = to
-            .frame
-            .saturating_add(to.preroll)
-            .saturating_sub(u64::from(self.track.delay));
+        let landed = resume.saturating_sub(u64::from(self.track.delay));
         self.out_pos = match self.frames() {
             Some(len) if self.enforce_end => landed.min(len),
             _ => landed,
         };
-        self.skip_until = to
-            .frame
-            .saturating_add(to.preroll)
-            .max(u64::from(self.track.delay));
+        self.skip_until = resume.max(u64::from(self.track.delay));
         Ok(())
     }
 }

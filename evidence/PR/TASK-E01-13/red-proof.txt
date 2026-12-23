@@ -1,0 +1,23 @@
+TASK-E01-13 red proof
+Date: 2026-12-23
+
+Step 1: ADR-028 temporal API migration test first (red)
+Command: cargo test -p vynamp-decode-core --test temporal_api
+Failures: E0609 no field timeline_origin on Track; E0433 unresolved Reader::open_with_with_decoder; pts: u64 mismatch (E0308) in SignedDemuxer
+
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error[E0053]: method `seek` has an incompatible type for trait
+error[E0560]: struct `Track` has no field named `timeline_origin`
+error[E0308]: mismatched types
+error[E0308]: mismatched types
+error[E0277]: the trait bound `usize: From<u32>` is not satisfied
+error[E0308]: mismatched types
+error[E0277]: cannot add `i64` to `u64`
+error[E0609]: no field `timeline_origin` on type `Track`
+error[E0433]: cannot find module or crate `vynamp_decode` in this scope
+error: could not compile `vynamp-decode-core` (test "temporal_api") due to 15 previous errors

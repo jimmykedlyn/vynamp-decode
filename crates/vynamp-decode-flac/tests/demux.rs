@@ -17,7 +17,7 @@ use vynamp_decode_flac::{FlacDemuxer, open_flac};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pkt {
-    pts: u64,
+    pts: i64,
     frames: u32,
     offset: u64,
     data: Vec<u8>,
@@ -188,7 +188,7 @@ fn fixed_stream(n: u64, tail: u32) -> Vec<u8> {
 
 const VAR_SIZES: [u32; 9] = [4096, 1000, 576, 192, 2048, 300, 100, 4096, 777];
 
-fn variable_stream(rounds: usize) -> (Vec<u8>, Vec<(u64, u32)>) {
+fn variable_stream(rounds: usize) -> (Vec<u8>, Vec<(i64, u32)>) {
     let mut frames = Vec::new();
     let mut spans = Vec::new();
     let mut pos = 0u64;
@@ -275,20 +275,20 @@ impl Source for Probe {
 }
 
 /// Expected result of seeking to `t` over contiguous packets with `total` frames.
-fn expect_seek(pk: &[Pkt], total: u64, t: u64) -> SeekTo {
-    if t >= total {
+fn expect_seek(pk: &[Pkt], total: u64, t: i64) -> SeekTo {
+    if u64::try_from(t).unwrap_or(u64::MAX) >= total {
         return SeekTo {
-            frame: total,
+            frame: i64::try_from(total).unwrap_or(i64::MAX),
             preroll: 0,
         };
     }
     let p = pk
         .iter()
-        .find(|p| p.pts <= t && t < p.pts + u64::from(p.frames))
+        .find(|p| p.pts <= t && t < p.pts + i64::from(p.frames))
         .unwrap();
     SeekTo {
         frame: p.pts,
-        preroll: t - p.pts,
+        preroll: (t - p.pts) as u64,
     }
 }
 
@@ -296,22 +296,22 @@ fn check_seeks(file: &[u8], label: &str) {
     let pk = clean(file);
     let total = pk.iter().map(|p| u64::from(p.frames)).sum::<u64>();
     let mut targets = vec![
-        0,
+        0i64,
         1,
-        total / 2,
-        total.saturating_sub(1),
-        total,
-        total + 1000,
+        i64::try_from(total / 2).unwrap_or(i64::MAX),
+        i64::try_from(total.saturating_sub(1)).unwrap_or(i64::MAX),
+        i64::try_from(total).unwrap_or(i64::MAX),
+        i64::try_from(total + 1000).unwrap_or(i64::MAX),
     ];
-    targets.push(u64::MAX);
+    targets.push(i64::MAX);
     for p in &pk {
         targets.push(p.pts);
         targets.push(p.pts + 1);
-        targets.push((p.pts + u64::from(p.frames)).saturating_sub(1));
+        targets.push((p.pts + i64::from(p.frames)).saturating_sub(1));
     }
     let mut d = open(file.to_vec(), &strict());
     // Visit the targets in a back-and-forth order to exercise repositioning.
-    let mut order: Vec<u64> = targets.clone();
+    let mut order: Vec<i64> = targets.clone();
     order.reverse();
     order.extend(targets);
     for t in order {
@@ -521,7 +521,7 @@ fn seek_past_the_end_and_to_total() {
     let file = fixture("sine-16-mono-tail.flac");
     let mut d = open(file, &strict());
     let mut p = Packet::default();
-    for t in [4800u64, 4801, u64::MAX] {
+    for t in [4800i64, 4801, i64::MAX] {
         assert_eq!(
             d.seek(0, t).unwrap(),
             SeekTo {
@@ -560,7 +560,7 @@ fn unknown_total_decodes_to_eof_and_seeks() {
     let mut d = open(file, &strict());
     let end = pk.last().map(|p| p.pts + u64::from(p.frames)).unwrap();
     assert_eq!(
-        d.seek(0, u64::MAX).unwrap(),
+        d.seek(0, i64::MAX).unwrap(),
         SeekTo {
             frame: end,
             preroll: 0
@@ -657,7 +657,7 @@ fn garbage_streams_never_panic() {
                 assert_eq!(r, Ok(()));
             }
             let _ = d.seek(0, 2000);
-            let _ = d.seek(0, u64::MAX);
+            let _ = d.seek(0, i64::MAX);
         }
     }
 }
@@ -1266,7 +1266,7 @@ fn bisection_ignores_fake_headers_inside_frame_bodies() {
 /// Like `variable_stream`, but in the pre-2007 layout: the blocking-strategy bit says
 /// "fixed" while the coded number is a sample number (RFC 9639 appendix B.1: such
 /// streams are recognised by `min_block != max_block` in STREAMINFO).
-fn legacy_variable_stream(rounds: usize) -> (Vec<u8>, Vec<(u64, u32)>) {
+fn legacy_variable_stream(rounds: usize) -> (Vec<u8>, Vec<(i64, u32)>) {
     let mut frames = Vec::new();
     let mut spans = Vec::new();
     let mut pos = 0u64;

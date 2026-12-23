@@ -75,7 +75,7 @@ fn decode_fixture(fx: &Fx) -> Vec<Vec<f32>> {
     let mut d = dec(fx.rate, fx.channels, Mode::Strict);
     let mut planes = vec![Vec::new(); usize::from(fx.channels)];
     let mut out = AudioBuffer::new();
-    let mut pts = 0u64;
+    let mut pts = 0i64;
     for (offset, frame) in split_frames(&data) {
         let h = parse_header(frame[..4].try_into().unwrap()).unwrap();
         let p = Packet {
@@ -90,7 +90,7 @@ fn decode_fixture(fx: &Fx) -> Vec<Vec<f32>> {
         for (c, plane) in planes.iter_mut().enumerate() {
             plane.extend_from_slice(out.plane_f32(c).unwrap());
         }
-        pts += u64::from(h.samples);
+        pts += i64::from(h.samples);
     }
     planes
 }
@@ -219,7 +219,7 @@ fn garbage_frames_never_panic() {
     }
 }
 
-fn packet_of(data: &[u8], offset: u64, pts: u64) -> Packet {
+fn packet_of(data: &[u8], offset: u64, pts: i64) -> Packet {
     Packet {
         track: 0,
         pts,
@@ -251,7 +251,7 @@ fn a_damaged_frame_is_an_error_in_strict_mode_and_silence_in_resilient_mode() {
     // Resilient: the frame's worth of silence, an event, and the stream goes on.
     let mut d = dec(fx.rate, 2, Mode::Resilient);
     for (n, (off, f)) in frames.iter().enumerate().take(5) {
-        d.decode(&packet_of(f, *off, n as u64 * 1152), &mut out)
+        d.decode(&packet_of(f, *off, n as i64 * 1152), &mut out)
             .unwrap();
     }
     d.decode(&packet_of(cut, offset, 5 * 1152), &mut out)
@@ -283,7 +283,7 @@ fn a_gap_marker_and_a_reset_decode_to_silence_then_resume() {
     let mut d = dec(fx.rate, 2, Mode::Strict);
     let mut out = AudioBuffer::new();
     for (n, (off, f)) in frames.iter().enumerate().take(4) {
-        d.decode(&packet_of(f, *off, n as u64 * 1152), &mut out)
+        d.decode(&packet_of(f, *off, n as i64 * 1152), &mut out)
             .unwrap();
     }
     // An empty packet is the demuxer's gap marker.
@@ -338,7 +338,7 @@ fn missing_reservoir_data_outside_the_preroll_is_damage() {
         );
         let k = first_with_reservoir(&frames, 3);
         let (offset, f) = frames[k];
-        let pts = k as u64 * spf;
+        let pts = k as i64 * i64::from(spf);
         let mut out = AudioBuffer::new();
 
         // Strict: an error at the frame.
@@ -384,7 +384,7 @@ fn the_announced_preroll_makes_missing_reservoir_data_silence() {
     let frames = split_frames(&data);
     let k = first_with_reservoir(&frames, 3);
     let (offset, f) = frames[k];
-    let pts = k as u64 * 1152;
+    let pts = k as i64 * 1152;
     let mut out = AudioBuffer::new();
     let mut d = dec(fx.rate, 2, Mode::Strict);
     // The frame ends at (k + 1) * 1152: it lies wholly inside the preroll.
@@ -442,7 +442,7 @@ fn a_stream_that_starts_inside_the_reservoir_decodes_silently_until_it_is_filled
         let mut d = dec(fx.rate, 2, mode);
         let mut out = AudioBuffer::new();
         for (n, (off, f)) in frames[k..].iter().enumerate() {
-            d.decode(&packet_of(f, *off, n as u64 * 1152), &mut out)
+            d.decode(&packet_of(f, *off, n as i64 * 1152), &mut out)
                 .unwrap_or_else(|e| panic!("{mode:?} frame {n}: {e:?}"));
             assert_eq!(out.frames(), 1152);
             if n == 0 {
@@ -464,18 +464,18 @@ fn a_gap_empties_the_reservoir_and_the_frames_after_it_are_silent_not_garbage() 
     let mut d = dec(fx.rate, 2, Mode::Strict);
     let mut out = AudioBuffer::new();
     for (n, (off, f)) in frames.iter().enumerate().take(5) {
-        d.decode(&packet_of(f, *off, n as u64 * 1152), &mut out)
+        d.decode(&packet_of(f, *off, n as i64 * 1152), &mut out)
             .unwrap();
     }
     // The frames from 5 to j are lost: the demuxer delivers empty packets for them.
     for n in 5..j {
-        d.decode(&packet_of(&[], 0, n as u64 * 1152), &mut out)
+        d.decode(&packet_of(&[], 0, n as i64 * 1152), &mut out)
             .unwrap();
     }
     // What the next frame needs from the lost ones is not there: its first granule is silent,
     // and this is part of the gap that was already reported.
     let (off, f) = frames[j];
-    d.decode(&packet_of(f, off, j as u64 * 1152), &mut out)
+    d.decode(&packet_of(f, off, j as i64 * 1152), &mut out)
         .unwrap();
     assert!(first_granule_is_silent(&out, 2));
     let mut ev = Vec::new();

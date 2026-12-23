@@ -149,6 +149,7 @@ pub fn track(codec: CodecId, sample_rate: u32, channels: u16) -> Track {
         sample_rate,
         channels,
         channel_mask: 0,
+        timeline_origin: 0,
         frames: None,
         delay: 0,
         padding: 0,

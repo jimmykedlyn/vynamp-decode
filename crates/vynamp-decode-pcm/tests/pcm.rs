@@ -20,6 +20,7 @@ fn track(encoding: PcmEncoding, bits: u8, endian: Endian) -> Track {
         sample_rate: 44100,
         channels: 2,
         channel_mask: 0,
+        timeline_origin: 0,
         frames: None,
         delay: 0,
         padding: 0,
